@@ -5,6 +5,10 @@ on:
     - cron: "0 6 * * *"  # 13:00 Asia/Bangkok
     - cron: "0 10 * * *" # 17:00 Asia/Bangkok
   workflow_dispatch:
+  push:
+    paths:
+      - "main.py"
+      - ".github/workflows/daily-analysis.yml"
 permissions:
   contents: write
 jobs:
