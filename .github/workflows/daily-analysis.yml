@@ -1,43 +1,21 @@
-name: Market Guard 3x Daily Monitor
+name: Legacy Market Guard Manual Check
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "main.py"
-      - ".github/workflows/daily-analysis.yml"
-  schedule:
-    # 09:37, 13:00, 17:00 Asia/Bangkok (02:37, 06:00, 10:00 UTC)
-    - cron: "37 2 * * *"
-    - cron: "0 6 * * *"
-    - cron: "0 10 * * *"
 permissions:
   contents: write
-concurrency:
-  group: market-guard-monitor
-  cancel-in-progress: false
 jobs:
   monitor:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - name: Checkout state
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: true
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Check Python syntax
         run: python -m py_compile main.py
-      - name: Run analysis and monitor active plans
+      - name: Run manual legacy analysis
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python main.py
-      - name: Persist plan state
-        uses: stefanzweifel/git-auto-commit-action@v5
-        with:
-          commit_message: "Update Market Guard monitoring state"
-          file_pattern: state/active_plans.json
