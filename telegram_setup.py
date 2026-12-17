@@ -36,7 +36,7 @@ def main():
     print("Market Guard - Telegram connection check")
     token = getpass.getpass("วาง TELEGRAM_BOT_TOKEN (จะไม่แสดงบนหน้าจอ): ").strip()
     if not token:
-        print("8847261591:AAGT8SRReDP8CFiPXCxcrOae6B1XZvH-XrY")
+        print("ไม่มี Token")
         return 2
 
     try:
