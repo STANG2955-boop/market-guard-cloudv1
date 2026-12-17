@@ -1,21 +1,34 @@
-name: Market Guard Daily Analysis
+name: Market Guard 3x Daily Monitor
 on:
   workflow_dispatch:
   schedule:
-    - cron: "17 2 * * *"
+    # 08:17, 16:17, 00:17 Asia/Bangkok (01:17, 09:17, 17:17 UTC)
+    - cron: "17 1,9,17 * * *"
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: market-guard-monitor
+  cancel-in-progress: false
 jobs:
-  analyze:
+  monitor:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout state
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Analyze and send Telegram report
+      - name: Run analysis and monitor active plans
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: \${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: \${{ secrets.TELEGRAM_CHAT_ID }}
         run: python main.py
+      - name: Persist plan state
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "Update Market Guard monitoring state"
+          file_pattern: state/active_plans.json
