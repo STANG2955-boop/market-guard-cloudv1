@@ -320,28 +320,46 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
     ]
     return "\n".join(lines)
 
-def send_telegram(message):
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
-    if not token or not chat_id:
-        raise DataError("ยังไม่ได้ตั้ง TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID ใน GitHub Secrets")
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    body = urllib.parse.urlencode({"chat_id": chat_id, "text": message}).encode()
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        # Telegram's response description is useful for diagnosing invalid chat IDs,
-        # blocked bots, and oversized messages. Never print the bot token.
-        detail = exc.read().decode("utf-8", errors="replace")
+def split_discord_message(message, limit=1900):
+    """Split long reports into Discord-safe content messages, preserving lines."""
+    chunks, current = [], ""
+    for line in message.splitlines():
+        candidate = line if not current else current + "\\n" + line
+        if len(candidate) <= limit:
+            current = candidate
+            continue
+        if current:
+            chunks.append(current)
+            current = ""
+        while len(line) > limit:
+            chunks.append(line[:limit])
+            line = line[limit:]
+        current = line
+    if current:
+        chunks.append(current)
+    return chunks or ["Market Guard: ไม่มีเนื้อหารายงาน"]
+
+
+def send_discord(message):
+    webhook_url = os.environ.get("DISCORD_WEBHOOK_URL")
+    if not webhook_url:
+        raise DataError("ยังไม่ได้ตั้ง DISCORD_WEBHOOK_URL ใน GitHub Actions Secrets")
+    if not webhook_url.startswith("https://discord.com/api/webhooks/") and not webhook_url.startswith("https://discordapp.com/api/webhooks/"):
+        raise DataError("DISCORD_WEBHOOK_URL ไม่ใช่ Discord Webhook URL ที่รองรับ")
+    for chunk in split_discord_message(message):
+        body = json.dumps({"content": chunk, "allowed_mentions": {"parse": []}}, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            webhook_url, data=body,
+            headers={"Content-Type": "application/json", "User-Agent": "MarketGuard/2.0"}
+        )
         try:
-            detail = json.loads(detail).get("description", detail)
-        except Exception:
-            pass
-        raise DataError(f"Telegram ส่งข้อความไม่สำเร็จ (HTTP {exc.code}): {detail}") from None
-    if not payload.get("ok"):
-        raise DataError(f"Telegram API ไม่ยอมรับข้อความ: {payload.get('description', 'ไม่ทราบสาเหตุ')}")
+            with urllib.request.urlopen(req, timeout=20) as response:
+                if response.status not in (200, 204):
+                    raise DataError(f"Discord ส่งข้อความไม่สำเร็จ (HTTP {response.status})")
+        except urllib.error.HTTPError as exc:
+            # Do not print the webhook URL; it is a credential.
+            detail = exc.read().decode("utf-8", errors="replace")[:500]
+            raise DataError(f"Discord ส่งข้อความไม่สำเร็จ (HTTP {exc.code}): {detail}") from None
 
 def main():
     now = now_utc()
@@ -415,7 +433,7 @@ def main():
 
     state["last_run"] = now.isoformat()
     message = build_message(results, errors, alerts, state, now, btc_reference, calendar_events, calendar_error)
-    send_telegram(message)
+    send_discord(message)
     save_state(state)
     print(message)
 
