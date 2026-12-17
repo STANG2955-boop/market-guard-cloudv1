@@ -324,7 +324,7 @@ def split_discord_message(message, limit=1900):
     """Split long reports into Discord-safe content messages, preserving lines."""
     chunks, current = [], ""
     for line in message.splitlines():
-        candidate = line if not current else current + "\\n" + line
+        candidate = line if not current else current + "\n" + line
         if len(candidate) <= limit:
             current = candidate
             continue
