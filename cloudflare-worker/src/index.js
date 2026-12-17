@@ -165,7 +165,7 @@ async function run(env, ctx, scheduled=false) {
   await env.MARKET_GUARD_STATE.put(key,JSON.stringify(state));
 }
 export default {
-  async scheduled(controller,env,ctx){await run(env,ctx,true);},
+  async scheduled(controller,env,ctx){const isDailyReport=controller.cron!=="*/5 * * * *";await run(env,ctx,isDailyReport);},
   async fetch(request,env,ctx){
     const url=new URL(request.url);
     if(url.pathname==="/health")return Response.json({ok:true,service:"Market Guard Live Monitor",interval:"5m"});
