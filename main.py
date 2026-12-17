@@ -11,7 +11,7 @@ SYMBOLS = ["XAUUSD", "BTCUSD"]
 BANGKOK = ZoneInfo("Asia/Bangkok")
 STATE_FILE = "state/active_plans.json"
 MAX_QUOTE_AGE_SECONDS = 60
-BINANCE_REFERENCE_URL = "https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT"
+BINANCE_REFERENCE_URL = "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT"
 BTC_SOURCE_DIVERGENCE_LIMIT_PCT = 0.75
 MAX_NEW_PLANS_PER_DAY = 3
 RISK_PERCENT = 1.0
@@ -285,7 +285,9 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
         if r.get("binance_spot") is not None:
             lines.append(f"เทียบ Binance Spot: {fmt(r['binance_spot'])} | ต่าง {r['binance_divergence_pct']:.3f}%")
         if r.get("source_conflict"):
-            lines.append("⛔ แหล่งราคาสองแห่งต่างกันเกินเกณฑ์ 0.75% — งดเปิดแผนใหม่")
+            lines.append("⛔ ไม่ผ่านการตรวจสอบราคาอิสระ/แหล่งข้อมูล — งดเปิดแผนใหม่")
+        if r.get("crosscheck_unavailable"):
+            lines.append("⛔ ตรวจสอบราคา BTC จากแหล่งที่สองไม่ได้ — งดเปิดแผนใหม่")
         if r.get("news_blocked"):
             lines.append("⛔ ใกล้ข่าว USD สำคัญ — งดสร้างแผนใหม่ในรอบนี้")
         if r["side"]:
@@ -349,7 +351,17 @@ def main():
     alerts, results, errors = [], [], []
     quotes = {}
 
-    # First monitor existing plans using current bid/ask.
+    btc_reference, calendar_events, calendar_error = None, [], None
+    try:
+        btc_reference = binance_btc_reference()
+    except Exception as exc:
+        errors.append(f"Binance BTC cross-check: {type(exc).__name__}: {exc}")
+    try:
+        calendar_events, blocked_event = upcoming_us_events(now)
+    except Exception as exc:
+        blocked_event = None
+        calendar_error = f"{type(exc).__name__}: {exc}"
+
     for symbol, plan in list(state["plans"].items()):
         if plan["status"] not in ("PENDING", "ACTIVE", "TP1_HIT"):
             continue
@@ -360,12 +372,37 @@ def main():
         except Exception as exc:
             errors.append(f"{symbol} ติดตามแผนเดิมไม่ได้: {type(exc).__name__}: {exc}")
 
-    # Then evaluate new setups. One live plan per symbol; max three new plans per Bangkok day.
+    news_block = blocked_event is not None
+    if news_block:
+        alerts.append(f"📰 ใกล้ข่าว USD สำคัญ: {blocked_event['name']} เวลา {blocked_event['time'].astimezone(BANGKOK):%H:%M} น. — งดสร้างแผนใหม่")
+
     for symbol in SYMBOLS:
         try:
             q = quotes.get(symbol) or quote(symbol)
             quotes[symbol] = q
             result = analyze(symbol, q)
+            result["quote_age_seconds"] = (now - datetime.fromisoformat(q["timestamp"].replace("Z", "+00:00"))).total_seconds()
+
+            if symbol == "BTCUSD":
+                if btc_reference is None:
+                    result["side"] = None
+                    result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
+                    result["source_conflict"] = True
+                    result["crosscheck_unavailable"] = True
+                else:
+                    divergence = abs(result["price"] - btc_reference["price"]) / btc_reference["price"] * 100
+                    result["binance_spot"] = btc_reference["price"]
+                    result["binance_divergence_pct"] = divergence
+                    if divergence > BTC_SOURCE_DIVERGENCE_LIMIT_PCT:
+                        result["side"] = None
+                        result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
+                        result["source_conflict"] = True
+
+            if news_block:
+                result["side"] = None
+                result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
+                result["news_blocked"] = True
+
             results.append(result)
             existing = state["plans"].get(symbol)
             live = existing and existing["status"] in ("PENDING", "ACTIVE", "TP1_HIT")
@@ -375,37 +412,6 @@ def main():
                 alerts.append(f"🆕 {symbol} สร้างแผน {result['side']} ใหม่: Entry {fmt(result['entry'])}, SL {fmt(result['sl'])}, TP1 {fmt(result['tp1'])}, TP2 {fmt(result['tp2'])} — รอราคาแตะ")
         except Exception as exc:
             errors.append(f"{symbol}: {type(exc).__name__}: {exc}")
-
-    btc_reference, calendar_events, calendar_error = None, [], None
-    try:
-        btc_reference = binance_btc_reference()
-    except Exception as exc:
-        calendar_error = None
-        errors.append(f"Binance BTC cross-check: {type(exc).__name__}: {exc}")
-    news_block = False
-    try:
-        calendar_events, blocked_event = upcoming_us_events(now)
-        news_block = blocked_event is not None
-        if blocked_event:
-            alerts.append(f"📰 ใกล้ข่าว USD สำคัญ: {blocked_event['name']} เวลา {blocked_event['time'].astimezone(BANGKOK):%H:%M} น. — งดสร้างแผนใหม่")
-    except Exception as exc:
-        calendar_error = f"{type(exc).__name__}: {exc}"
-
-    # Re-run setup analysis with independent BTC and macro-event safeguards.
-    for result in results:
-        symbol = result["symbol"]
-        if symbol == "BTCUSD" and btc_reference:
-            divergence = abs(result["price"] - btc_reference["price"]) / btc_reference["price"] * 100
-            result["binance_spot"] = btc_reference["price"]
-            result["binance_divergence_pct"] = divergence
-            if divergence > BTC_SOURCE_DIVERGENCE_LIMIT_PCT:
-                result["side"] = None
-                result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
-                result["source_conflict"] = True
-        if news_block and result["side"]:
-            result["side"] = None
-            result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
-            result["news_blocked"] = True
 
     state["last_run"] = now.isoformat()
     message = build_message(results, errors, alerts, state, now, btc_reference, calendar_events, calendar_error)
