@@ -1,25 +1,33 @@
-# Market Guard Cloud v1
+# Market Guard Cloud v2
 
-Free-first, read-only Telegram market-analysis bot for XAUUSD, EURUSD and BTCUSD.
+Free-first Telegram chart analyst and trade-plan monitor. It never sends broker orders.
 
-## Current features
-- Reads public Biquote market data and OHLC candles without an API key.
-- Uses closed candles only: 4H trend, 1H confirmation, 15M setup.
-- Sends a Thai report daily at 09:17 Asia/Bangkok.
-- Shows indicative Entry, SL, TP1 and TP2 only when strict conditions align; otherwise says WAIT.
-- No broker login, no MT5 credentials, no automatic trade execution.
+## Configuration
+- Markets: XAUUSD and BTCUSD only.
+- Monitoring: three scheduled checks daily at 08:17, 16:17 and 00:17 Asia/Bangkok.
+- Risk policy: maximum planned risk is 1% of account equity per trade. Lot size is deliberately not calculated until account equity and Wisdom MT5 contract/tick specifications are supplied and verified.
+- Timeframes: 4H trend, 1H confirmation, 15M setup.
+- Signals use closed candles only.
 
-## Setup
-1. In GitHub repository Settings → Secrets and variables → Actions, add:
-   - `TELEGRAM_BOT_TOKEN`: token from BotFather.
-   - `TELEGRAM_CHAT_ID`: destination chat/group ID.
-2. Give the existing bot permission to post in that chat.
-3. Open Actions → Market Guard Daily Analysis → Run workflow for a manual test.
+## Telegram setup
+Add repository Actions secrets:
+- TELEGRAM_BOT_TOKEN
+- TELEGRAM_CHAT_ID
 
-## Data and risk
-Biquote's public API is used without an API key. Its prices are indicative and may not match Wisdom MT5 bid/ask, spread, contract size or execution. Verify every level in Wisdom MT5 before considering a trade.
+Then run Actions -> Market Guard 3x Daily Monitor -> Run workflow.
 
-The bot does not calculate lot size because account equity and Wisdom contract specifications are not configured. Risk should be capped at 0.5–1% of equity per trade. A 50–60% win rate is a research objective, not a promise.
+## Monitoring behavior
+- One tracked plan per symbol at a time.
+- A new plan is PENDING until a later scheduled scan observes the entry level touched.
+- PENDING plans expire after 24 hours.
+- ACTIVE plans are monitored for SL, TP1 and TP2. SL is given priority if a price gap means both stop and target levels are crossed between scans.
+- TP1 is an alert only; it does not close or partially close any broker order.
+- State is persisted in state/active_plans.json using a GitHub Actions commit.
+- Maximum three new plans per Bangkok calendar day; no forced trades.
 
-## Limitations
-This initial version sends one daily report. It does not yet persist or monitor active trade plans, so intraday entry-trigger, TP-hit and SL-hit alerts are not implemented. It also has not yet been backtested or validated against Wisdom MT5 quotes. Use demo trading and review signal history before risking capital.
+## Important limitations
+- Public Biquote quotes may differ from Wisdom MT5 prices, spread, contract size and execution. The bot's entry/TP/SL touch alerts are indicative, not broker-confirmed fills.
+- Checks only occur three times daily, so intraday levels may be crossed between scans. This is not a real-time stop-loss monitor and must not replace broker-side protective orders.
+- The 1% is a risk ceiling, not a computed lot size. Do not enter until lot size is calculated from verified Wisdom MT5 equity, contract size and tick value.
+- No backtest or live-feed parity test has yet established a 50–60% win rate. Use demo and keep a signal journal before risking funds.
+- GitHub Actions scheduled runs can be delayed; manually dispatch a run to test.
