@@ -1,5 +1,6 @@
 import json
 import os
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone, timedelta
@@ -9,7 +10,9 @@ BASE = "https://biquote.io/api"
 SYMBOLS = ["XAUUSD", "BTCUSD"]
 BANGKOK = ZoneInfo("Asia/Bangkok")
 STATE_FILE = "state/active_plans.json"
-MAX_QUOTE_AGE_SECONDS = 300
+MAX_QUOTE_AGE_SECONDS = 60
+BINANCE_REFERENCE_URL = "https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT"
+BTC_SOURCE_DIVERGENCE_LIMIT_PCT = 0.75
 MAX_NEW_PLANS_PER_DAY = 3
 RISK_PERCENT = 1.0
 PENDING_EXPIRY_HOURS = 24
@@ -77,6 +80,44 @@ def rsi(closes, period=14):
         return 100.0
     return 100 - 100/(1 + avg_gain/avg_loss)
 
+def binance_btc_reference():
+    """Independent public BTCUSDT spot reference; not the Wisdom BTCUSD CFD."""
+    data = get_json(BINANCE_REFERENCE_URL)
+    price = float(data["lastPrice"])
+    close_ms = int(data["closeTime"])
+    quote_time = datetime.fromtimestamp(close_ms / 1000, timezone.utc)
+    age = (datetime.now(timezone.utc) - quote_time).total_seconds()
+    if price <= 0 or age < -30 or age > 120:
+        raise DataError(f"Binance BTC spot reference stale/invalid ({age:.0f}s)")
+    return {"price": price, "timestamp": quote_time.isoformat(), "age_seconds": age}
+
+
+def upcoming_us_events(now):
+    """Fetch high-impact USD calendar events; skip non-exact event times."""
+    events = get_json(f"{BASE}/calendar/upcoming?countries=US&importance=high&limit=50")
+    selected = []
+    for event in events if isinstance(events, list) else []:
+        if event.get("timeMode") != "exact" or not event.get("time"):
+            continue
+        try:
+            event_time = datetime.fromisoformat(event["time"].replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            continue
+        if now - timedelta(minutes=15) <= event_time <= now + timedelta(hours=6):
+            selected.append({
+                "name": event.get("name", "USD event"),
+                "time": event_time,
+                "importance": event.get("importance", "high"),
+                "currency": event.get("currency", "USD"),
+            })
+    selected.sort(key=lambda e: e["time"])
+    block_event = next(
+        (e for e in selected if now - timedelta(minutes=15) <= e["time"] <= now + timedelta(minutes=30)),
+        None
+    )
+    return selected[:6], block_event
+
+
 def trend_of(bars):
     closes = [float(b["close"]) for b in bars]
     fast, slow = ema(closes, 20), ema(closes, 50)
@@ -86,7 +127,7 @@ def trend_of(bars):
         return "SELL"
     return "SIDEWAYS"
 
-def analyze(symbol, q):
+def analyze(symbol, q, btc_reference=None, news_block=None):
     trend_bars = candles(symbol, "4h")
     setup_bars = candles(symbol, "1h")
     entry_bars = candles(symbol, "15m")
@@ -115,12 +156,26 @@ def analyze(symbol, q):
         else:
             side = None
 
-    return {
+    result = {
         "symbol": symbol, "trend": trend, "setup": setup, "price": q["_mid"],
         "spread": q["_ask"] - q["_bid"], "rsi": momentum, "side": side,
         "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
-        "quote_time": q.get("timestamp"), "source": q.get("source", "unknown")
+        "quote_time": q.get("timestamp"), "source": q.get("source", "unknown"),
+        "quote_age_seconds": (now_utc() - datetime.fromisoformat(q["timestamp"].replace("Z", "+00:00"))).total_seconds()
     }
+    if symbol == "BTCUSD" and btc_reference:
+        divergence = abs(q["_mid"] - btc_reference["price"]) / btc_reference["price"] * 100
+        result["binance_spot"] = btc_reference["price"]
+        result["binance_divergence_pct"] = divergence
+        if divergence > BTC_SOURCE_DIVERGENCE_LIMIT_PCT:
+            result["side"] = None
+            result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
+            result["source_conflict"] = True
+    if news_block:
+        result["side"] = None
+        result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
+        result["news_blocked"] = True
+    return result
 
 def load_state():
     try:
@@ -199,23 +254,40 @@ def create_plan(result, now):
         "source": result["source"]
     }
 
-def build_message(results, errors, alerts, state, now):
+def build_message(results, errors, alerts, state, now, btc_reference=None, calendar_events=None, calendar_error=None):
     local = now.astimezone(BANGKOK)
     lines = [
         "🛡️ MARKET GUARD — รอบตรวจตลาด",
         f"เวลา: {local:%d/%m/%Y %H:%M} (เวลาไทย)",
         "สินทรัพย์: XAUUSD, BTCUSD | ตรวจ 3 รอบ/วัน",
         "กรอบ: 4H แนวโน้ม | 1H ยืนยัน | 15M หาจังหวะ",
-        "ราคาเป็นข้อมูลอ้างอิงจาก Biquote ไม่ใช่ราคา execution ของ Wisdom MT5",
+        "ราคา XAUUSD/BTCUSD อ้างอิง Biquote; BTC มีตัวเทียบ BTCUSDT Spot จาก Binance",
+        "ราคาอาจต่างจาก Wisdom MT5 CFD และไม่ใช่ราคา execution ของบัญชีคุณ",
         ""
     ]
+    if btc_reference:
+        lines.append(f"🔎 Binance BTCUSDT Spot: {fmt(btc_reference['price'])} | เวลา quote: {btc_reference['timestamp']}")
+    if calendar_events:
+        lines.append("🗓️ ข่าวเศรษฐกิจสหรัฐฯ ความสำคัญสูง (ภายใน 6 ชม.):")
+        for event in calendar_events:
+            lines.append(f"• {event['time'].astimezone(BANGKOK):%H:%M} น. — {event['name']} ({event['currency']})")
+    if calendar_error:
+        lines.append(f"⚠️ อ่านปฏิทินข่าวไม่ได้: {calendar_error}")
+    lines.append("")
     if alerts:
         lines += ["🔔 แจ้งเตือนแผนที่กำลังติดตาม:"] + alerts + [""]
     for r in results:
         lines += [
             f"📊 {r['symbol']} | 4H: {r['trend']} | 1H: {r['setup']}",
-            f"ราคา: {fmt(r['price'])} | RSI 15M: {r['rsi']:.1f} | Spread: {fmt(r['spread'])}"
+            f"ราคา: {fmt(r['price'])} | RSI 15M: {r['rsi']:.1f} | Spread: {fmt(r['spread'])}",
+            f"Feed: {r['source']} | อายุราคา: {r.get('quote_age_seconds', 0):.0f} วินาที"
         ]
+        if r.get("binance_spot") is not None:
+            lines.append(f"เทียบ Binance Spot: {fmt(r['binance_spot'])} | ต่าง {r['binance_divergence_pct']:.3f}%")
+        if r.get("source_conflict"):
+            lines.append("⛔ แหล่งราคาสองแห่งต่างกันเกินเกณฑ์ 0.75% — งดเปิดแผนใหม่")
+        if r.get("news_blocked"):
+            lines.append("⛔ ใกล้ข่าว USD สำคัญ — งดสร้างแผนใหม่ในรอบนี้")
         if r["side"]:
             lines += [
                 f"แผนใหม่ที่ต้องเฝ้าดู: {r['side']}",
@@ -304,8 +376,39 @@ def main():
         except Exception as exc:
             errors.append(f"{symbol}: {type(exc).__name__}: {exc}")
 
+    btc_reference, calendar_events, calendar_error = None, [], None
+    try:
+        btc_reference = binance_btc_reference()
+    except Exception as exc:
+        calendar_error = None
+        errors.append(f"Binance BTC cross-check: {type(exc).__name__}: {exc}")
+    news_block = False
+    try:
+        calendar_events, blocked_event = upcoming_us_events(now)
+        news_block = blocked_event is not None
+        if blocked_event:
+            alerts.append(f"📰 ใกล้ข่าว USD สำคัญ: {blocked_event['name']} เวลา {blocked_event['time'].astimezone(BANGKOK):%H:%M} น. — งดสร้างแผนใหม่")
+    except Exception as exc:
+        calendar_error = f"{type(exc).__name__}: {exc}"
+
+    # Re-run setup analysis with independent BTC and macro-event safeguards.
+    for result in results:
+        symbol = result["symbol"]
+        if symbol == "BTCUSD" and btc_reference:
+            divergence = abs(result["price"] - btc_reference["price"]) / btc_reference["price"] * 100
+            result["binance_spot"] = btc_reference["price"]
+            result["binance_divergence_pct"] = divergence
+            if divergence > BTC_SOURCE_DIVERGENCE_LIMIT_PCT:
+                result["side"] = None
+                result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
+                result["source_conflict"] = True
+        if news_block and result["side"]:
+            result["side"] = None
+            result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
+            result["news_blocked"] = True
+
     state["last_run"] = now.isoformat()
-    message = build_message(results, errors, alerts, state, now)
+    message = build_message(results, errors, alerts, state, now, btc_reference, calendar_events, calendar_error)
     send_telegram(message)
     save_state(state)
     print(message)
