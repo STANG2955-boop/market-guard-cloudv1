@@ -2,45 +2,56 @@ import json
 import os
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
 BASE = "https://biquote.io/api"
-SYMBOLS = ["XAUUSD", "EURUSD", "BTCUSD"]
+SYMBOLS = ["XAUUSD", "BTCUSD"]
 BANGKOK = ZoneInfo("Asia/Bangkok")
-MAX_SIGNALS = 3
+STATE_FILE = "state/active_plans.json"
 MAX_QUOTE_AGE_SECONDS = 300
+MAX_NEW_PLANS_PER_DAY = 3
+RISK_PERCENT = 1.0
+PENDING_EXPIRY_HOURS = 24
 
 class DataError(Exception):
     pass
 
+def now_utc():
+    return datetime.now(timezone.utc)
+
 def get_json(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "MarketGuard/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "MarketGuard/2.0"})
     with urllib.request.urlopen(req, timeout=20) as response:
         if response.status != 200:
             raise DataError(f"HTTP {response.status}")
         return json.loads(response.read().decode("utf-8"))
+
+def quote(symbol):
+    q = get_json(f"{BASE}/{symbol}?allowStale=false")
+    if q.get("marketState") != "open" or q.get("stale"):
+        raise DataError(f"{symbol}: ตลาดปิดหรือราคา stale")
+    stamp = q.get("timestamp")
+    if not stamp:
+        raise DataError(f"{symbol}: ไม่มี timestamp ของราคา")
+    quoted_at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    age = (now_utc() - quoted_at).total_seconds()
+    if age < -30 or age > MAX_QUOTE_AGE_SECONDS:
+        raise DataError(f"{symbol}: ราคาเก่าหรือเวลาไม่ถูกต้อง ({age:.0f}s)")
+    bid, ask = float(q["bid"]), float(q["ask"])
+    if bid <= 0 or ask <= 0 or ask < bid:
+        raise DataError(f"{symbol}: bid/ask ไม่ถูกต้อง")
+    q["_bid"], q["_ask"] = bid, ask
+    q["_mid"] = (bid + ask) / 2
+    return q
 
 def candles(symbol, interval, limit=160):
     query = urllib.parse.urlencode({"interval": interval, "limit": limit})
     payload = get_json(f"{BASE}/{symbol}/ohlc?{query}")
     bars = [b for b in payload.get("bars", []) if not b.get("isOpen", False)]
     if len(bars) < 60:
-        raise DataError(f"{symbol} {interval}: not enough closed candles ({len(bars)})")
+        raise DataError(f"{symbol} {interval}: แท่งเทียนปิดไม่พอ ({len(bars)})")
     return bars
-
-def quote(symbol):
-    q = get_json(f"{BASE}/{symbol}?allowStale=false")
-    if q.get("marketState") != "open" or q.get("stale"):
-        raise DataError(f"{symbol}: market closed or stale quote")
-    stamp = q.get("timestamp")
-    if not stamp:
-        raise DataError(f"{symbol}: quote timestamp missing")
-    quoted_at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-    age = (datetime.now(timezone.utc) - quoted_at).total_seconds()
-    if age < -30 or age > MAX_QUOTE_AGE_SECONDS:
-        raise DataError(f"{symbol}: quote timestamp invalid or stale ({age:.0f}s)")
-    return q
 
 def ema(values, period):
     alpha = 2 / (period + 1)
@@ -64,8 +75,7 @@ def rsi(closes, period=14):
     avg_gain, avg_loss = sum(gains)/period, sum(losses)/period
     if avg_loss == 0:
         return 100.0
-    rs = avg_gain / avg_loss
-    return 100 - 100/(1+rs)
+    return 100 - 100/(1 + avg_gain/avg_loss)
 
 def trend_of(bars):
     closes = [float(b["close"]) for b in bars]
@@ -76,8 +86,7 @@ def trend_of(bars):
         return "SELL"
     return "SIDEWAYS"
 
-def analyze(symbol):
-    q = quote(symbol)
+def analyze(symbol, q):
     trend_bars = candles(symbol, "4h")
     setup_bars = candles(symbol, "1h")
     entry_bars = candles(symbol, "15m")
@@ -85,24 +94,21 @@ def analyze(symbol):
     closes = [float(b["close"]) for b in entry_bars]
     last, prev = entry_bars[-1], entry_bars[-2]
     last_close = float(last["close"])
-    a, momentum = atr(entry_bars), rsi(closes)
-    mid = float(q.get("mid") or ((float(q["bid"])+float(q["ask"]))/2))
-    spread = float(q.get("spread") or 0)
+    volatility, momentum = atr(entry_bars), rsi(closes)
     side = None
     entry = sl = tp1 = tp2 = None
 
-    # Multi-timeframe alignment plus a confirmed close beyond the previous candle.
     if trend == setup == "BUY" and last_close > float(prev["high"]) and 48 <= momentum <= 68:
-        side, entry = "BUY", float(q["ask"])
-        sl = min(float(last["low"]), entry - 1.2*a)
+        side, entry = "BUY", q["_ask"]
+        sl = min(float(last["low"]), entry - 1.2 * volatility)
         risk = entry - sl
         if risk > 0:
             tp1, tp2 = entry + 1.5*risk, entry + 2.2*risk
         else:
             side = None
     elif trend == setup == "SELL" and last_close < float(prev["low"]) and 32 <= momentum <= 52:
-        side, entry = "SELL", float(q["bid"])
-        sl = max(float(last["high"]), entry + 1.2*a)
+        side, entry = "SELL", q["_bid"]
+        sl = max(float(last["high"]), entry + 1.2 * volatility)
         risk = sl - entry
         if risk > 0:
             tp1, tp2 = entry - 1.5*risk, entry - 2.2*risk
@@ -110,25 +116,101 @@ def analyze(symbol):
             side = None
 
     return {
-        "symbol": symbol, "trend": trend, "setup": setup, "price": mid,
-        "spread": spread, "rsi": momentum, "side": side, "entry": entry,
-        "sl": sl, "tp1": tp1, "tp2": tp2, "quote_time": q.get("timestamp"),
-        "source": q.get("source", "unknown")
+        "symbol": symbol, "trend": trend, "setup": setup, "price": q["_mid"],
+        "spread": q["_ask"] - q["_bid"], "rsi": momentum, "side": side,
+        "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
+        "quote_time": q.get("timestamp"), "source": q.get("source", "unknown")
     }
 
-def fmt(value):
-    return "-" if value is None else f"{value:.5f}".rstrip("0").rstrip(".")
+def load_state():
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            state = json.load(f)
+    except FileNotFoundError:
+        state = {"plans": {}, "daily_counts": {}, "last_run": None}
+    state.setdefault("plans", {})
+    state.setdefault("daily_counts", {})
+    return state
 
-def build_message(results, errors):
-    now = datetime.now(timezone.utc).astimezone(BANGKOK)
+def save_state(state):
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+
+def parse_time(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+def fmt(value):
+    return "-" if value is None else f"{float(value):.5f}".rstrip("0").rstrip(".")
+
+def plan_direction(plan):
+    return plan["side"]
+
+def monitor_plan(plan, q, now):
+    """Return alert lines and whether the plan changed/closed. Stops take priority on gaps."""
+    alerts = []
+    side = plan["side"]
+    bid, ask = q["_bid"], q["_ask"]
+    price_for_exit = bid if side == "BUY" else ask
+    price_for_entry = ask if side == "BUY" else bid
+
+    if plan["status"] == "PENDING":
+        if now > parse_time(plan["expires_at"]):
+            plan["status"] = "EXPIRED"
+            alerts.append(f"⌛ {plan['symbol']} แผนรอเข้าหมดอายุ ยังไม่เข้าเทรด")
+            return alerts
+        touched = price_for_entry <= plan["entry"] if side == "BUY" else price_for_entry >= plan["entry"]
+        if touched:
+            plan["status"] = "ACTIVE"
+            plan["entered_at"] = now.isoformat()
+            plan["entry_observed_price"] = price_for_entry
+            alerts.append(f"🎯 {plan['symbol']} ราคาแตะโซน Entry {fmt(plan['entry'])} — ตรวจยืนยันใน Wisdom MT5 ก่อนตัดสินใจ")
+        return alerts
+
+    if plan["status"] not in ("ACTIVE", "TP1_HIT"):
+        return alerts
+
+    sl_hit = price_for_exit <= plan["sl"] if side == "BUY" else price_for_exit >= plan["sl"]
+    tp2_hit = price_for_exit >= plan["tp2"] if side == "BUY" else price_for_exit <= plan["tp2"]
+    tp1_hit = price_for_exit >= plan["tp1"] if side == "BUY" else price_for_exit <= plan["tp1"]
+
+    if sl_hit:
+        plan["status"] = "SL_AFTER_TP1" if plan.get("tp1_hit") else "SL_HIT"
+        alerts.append(f"🛑 {plan['symbol']} แตะ SL {fmt(plan['sl'])}" + (" (หลัง TP1)" if plan.get("tp1_hit") else ""))
+        return alerts
+    if tp2_hit:
+        plan["status"] = "TP2_HIT"
+        alerts.append(f"🏁 {plan['symbol']} แตะ TP2 {fmt(plan['tp2'])} — ปิดแผนติดตาม")
+        return alerts
+    if tp1_hit and not plan.get("tp1_hit"):
+        plan["tp1_hit"] = True
+        plan["status"] = "TP1_HIT"
+        alerts.append(f"✅ {plan['symbol']} แตะ TP1 {fmt(plan['tp1'])} — พิจารณาจัดการความเสี่ยงตามแผนของคุณ")
+    return alerts
+
+def create_plan(result, now):
+    return {
+        "symbol": result["symbol"], "side": result["side"],
+        "entry": result["entry"], "sl": result["sl"],
+        "tp1": result["tp1"], "tp2": result["tp2"],
+        "status": "PENDING", "created_at": now.isoformat(),
+        "expires_at": (now + timedelta(hours=PENDING_EXPIRY_HOURS)).isoformat(),
+        "tp1_hit": False, "risk_percent": RISK_PERCENT,
+        "source": result["source"]
+    }
+
+def build_message(results, errors, alerts, state, now):
+    local = now.astimezone(BANGKOK)
     lines = [
-        "🛡️ MARKET GUARD — รายงานวิเคราะห์ตลาด",
-        f"เวลา: {now:%d/%m/%Y %H:%M} (เวลาไทย)",
-        "กรอบ: แนวโน้ม 4H | ยืนยัน 1H | จังหวะ 15M",
-        "ราคาอ้างอิงจาก Biquote อาจต่างจากราคา Wisdom MT5",
+        "🛡️ MARKET GUARD — รอบตรวจตลาด",
+        f"เวลา: {local:%d/%m/%Y %H:%M} (เวลาไทย)",
+        "สินทรัพย์: XAUUSD, BTCUSD | ตรวจ 3 รอบ/วัน",
+        "กรอบ: 4H แนวโน้ม | 1H ยืนยัน | 15M หาจังหวะ",
+        "ราคาเป็นข้อมูลอ้างอิงจาก Biquote ไม่ใช่ราคา execution ของ Wisdom MT5",
         ""
     ]
-    signals = [r for r in results if r.get("side")][:MAX_SIGNALS]
+    if alerts:
+        lines += ["🔔 แจ้งเตือนแผนที่กำลังติดตาม:"] + alerts + [""]
     for r in results:
         lines += [
             f"📊 {r['symbol']} | 4H: {r['trend']} | 1H: {r['setup']}",
@@ -136,45 +218,86 @@ def build_message(results, errors):
         ]
         if r["side"]:
             lines += [
-                f"สัญญาณเฝ้าระวัง: {r['side']} (ไม่ใช่คำสั่งซื้อขาย)",
-                f"Entry อ้างอิง: {fmt(r['entry'])}",
-                f"SL: {fmt(r['sl'])} | TP1: {fmt(r['tp1'])} | TP2: {fmt(r['tp2'])}",
-                "ตรวจยืนยันราคาและโครงสร้างใน Wisdom MT5 ก่อนเข้าเสมอ"
+                f"แผนใหม่ที่ต้องเฝ้าดู: {r['side']}",
+                f"Entry: {fmt(r['entry'])} | SL: {fmt(r['sl'])}",
+                f"TP1: {fmt(r['tp1'])} | TP2: {fmt(r['tp2'])}",
+                "สถานะเริ่มต้น: PENDING — ยังไม่ถือว่าเข้าออเดอร์"
             ]
         else:
-            lines.append("การดำเนินการ: WAIT — ยังไม่มีจังหวะที่ผ่านเงื่อนไขครบ")
-        lines += [f"แหล่งข้อมูล: {r['source']} | Quote: {r['quote_time']}", ""]
+            lines.append("แนวทาง: WAIT — ไม่มีสัญญาณครบเงื่อนไข")
+        lines.append("")
+    active = [p for p in state["plans"].values() if p["status"] in ("PENDING", "ACTIVE", "TP1_HIT")]
+    lines.append("📌 สถานะแผนที่ยังติดตาม:")
+    if active:
+        for p in active:
+            lines.append(f"• {p['symbol']} {p['side']} | {p['status']} | Entry {fmt(p['entry'])} / SL {fmt(p['sl'])} / TP1 {fmt(p['tp1'])} / TP2 {fmt(p['tp2'])}")
+    else:
+        lines.append("• ไม่มีแผนค้าง")
     if errors:
-        lines += ["⚠️ วิเคราะห์ไม่ได้:"] + [f"• {e}" for e in errors] + [""]
+        lines += ["", "⚠️ ข้อมูลที่ตรวจไม่ได้ (งดสัญญาณสำหรับตลาดนั้น):"] + [f"• {e}" for e in errors]
+    local_day = local.strftime("%Y-%m-%d")
     lines += [
-        f"สัญญาณในรายงานนี้: {len(signals)}/{MAX_SIGNALS} (ไม่จำเป็นต้องเข้าเทรด)",
-        "แนวทางความเสี่ยง: จำกัดความเสี่ยง 0.5–1% ของ Equity ต่อไม้; คำนวณ lot จาก contract spec จริงของ Wisdom MT5",
-        "ห้ามไล่ราคา เพิ่มความเสี่ยงเพื่อเอาคืน หรือขยับ SL ให้กว้างขึ้น",
-        "ไม่รับประกันอัตราชนะหรือผลกำไร"
+        "",
+        f"แผนใหม่วันนี้: {state['daily_counts'].get(local_day, 0)}/{MAX_NEW_PLANS_PER_DAY}",
+        "ความเสี่ยงสูงสุดที่ตั้งไว้: 1% ของ Equity ต่อแผน (ยังไม่คำนวณ lot)",
+        "ต้องคำนวณ lot ด้วย Equity, contract size, tick value และข้อกำหนดจริงของ Wisdom MT5 ก่อนเข้า",
+        "การแตะระดับจาก feed นี้เป็นการแจ้งเตือนเท่านั้น ไม่ยืนยันว่าออเดอร์จริงถูกเปิด/ปิด",
+        "ไม่มีการส่งคำสั่งซื้อขายอัตโนมัติ และไม่รับประกันกำไร/อัตราชนะ"
     ]
     return "\n".join(lines)
 
 def send_telegram(message):
-    token, chat_id = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
-        raise DataError("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID GitHub secrets")
+        raise DataError("ยังไม่ได้ตั้ง TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID ใน GitHub Secrets")
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     body = urllib.parse.urlencode({"chat_id": chat_id, "text": message}).encode()
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"})
     with urllib.request.urlopen(req, timeout=20) as response:
         payload = json.loads(response.read().decode("utf-8"))
     if not payload.get("ok"):
-        raise DataError("Telegram API rejected the message")
+        raise DataError("Telegram API ไม่ยอมรับข้อความ")
 
 def main():
-    results, errors = [], []
+    now = now_utc()
+    local_day = now.astimezone(BANGKOK).strftime("%Y-%m-%d")
+    state = load_state()
+    state["daily_counts"] = {k: v for k, v in state["daily_counts"].items() if k >= local_day}
+    alerts, results, errors = [], [], []
+    quotes = {}
+
+    # First monitor existing plans using current bid/ask.
+    for symbol, plan in list(state["plans"].items()):
+        if plan["status"] not in ("PENDING", "ACTIVE", "TP1_HIT"):
+            continue
+        try:
+            q = quote(symbol)
+            quotes[symbol] = q
+            alerts.extend(monitor_plan(plan, q, now))
+        except Exception as exc:
+            errors.append(f"{symbol} ติดตามแผนเดิมไม่ได้: {type(exc).__name__}: {exc}")
+
+    # Then evaluate new setups. One live plan per symbol; max three new plans per Bangkok day.
     for symbol in SYMBOLS:
         try:
-            results.append(analyze(symbol))
+            q = quotes.get(symbol) or quote(symbol)
+            quotes[symbol] = q
+            result = analyze(symbol, q)
+            results.append(result)
+            existing = state["plans"].get(symbol)
+            live = existing and existing["status"] in ("PENDING", "ACTIVE", "TP1_HIT")
+            if result["side"] and not live and state["daily_counts"].get(local_day, 0) < MAX_NEW_PLANS_PER_DAY:
+                state["plans"][symbol] = create_plan(result, now)
+                state["daily_counts"][local_day] = state["daily_counts"].get(local_day, 0) + 1
+                alerts.append(f"🆕 {symbol} สร้างแผน {result['side']} ใหม่: Entry {fmt(result['entry'])}, SL {fmt(result['sl'])}, TP1 {fmt(result['tp1'])}, TP2 {fmt(result['tp2'])} — รอราคาแตะ")
         except Exception as exc:
             errors.append(f"{symbol}: {type(exc).__name__}: {exc}")
-    message = build_message(results, errors) if results else "🛡️ MARKET GUARD\nยังส่งสัญญาณไม่ได้:\n" + "\n".join(errors)
+
+    state["last_run"] = now.isoformat()
+    message = build_message(results, errors, alerts, state, now)
     send_telegram(message)
+    save_state(state)
     print(message)
 
 if __name__ == "__main__":
