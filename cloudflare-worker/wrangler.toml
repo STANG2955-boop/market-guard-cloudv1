@@ -1,0 +1,10 @@
+name = "market-guard-live"
+main = "src/index.js"
+compatibility_date = "2026-12-17"
+
+[triggers]
+crons = ["*/5 * * * *", "37 2 * * *", "0 6 * * *", "0 10 * * *"]
+
+[[kv_namespaces]]
+binding = "MARKET_GUARD_STATE"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
