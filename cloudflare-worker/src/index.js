@@ -110,10 +110,10 @@ async function run(env, ctx, scheduled=false) {
   const state=await env.MARKET_GUARD_STATE.get(key,"json")||{plans:{},daily:{}};
   if(state.day!==local.day){state.day=local.day;state.daily={};}
   const alerts=[], results=[], errors=[];
-  let btc=null, news=null;
+  let btc=null, news=null, calendarVerified=true;
   try{btc=await btcReference();}catch(e){errors.push("BTC cross-check unavailable; BTC new setups blocked");}
-  try{news=await eventsBlock(now);}catch(e){errors.push("USD economic calendar unavailable; macro event filter not verified");}
-  const newsBlocked=!!news;
+  try{news=await eventsBlock(now);}catch(e){calendarVerified=false;errors.push("USD economic calendar unavailable; macro event filter not verified; new setups blocked");}
+  const newsBlocked=!!news || !calendarVerified;
   for(const symbol of SYMBOLS){
     try{
       const q=await quote(symbol);
@@ -149,7 +149,7 @@ async function run(env, ctx, scheduled=false) {
   if(shouldSend){
     const lines=["🛡️ MARKET GUARD LIVE MONITOR",`เวลาไทย ${local.day} ${local.hhmm}`,"ตรวจราคาทุก 5 นาที | XAUUSD, BTCUSD","4H เทรนด์ / 1H ยืนยัน / 15M จังหวะ","ราคาเป็น feed อ้างอิง ไม่ใช่ราคา execution ของ Wisdom MT5"];
     if(btc)lines.push(`Binance BTCUSDT: ${fmt(btc)}`);
-    if(news)lines.push(`📰 ข่าว USD สำคัญใกล้เวลา: ${news.name||"USD event"}`);
+    if(news)lines.push(`📰 ข่าว USD สำคัญใกล้เวลา: ${news.name||"USD event"}`);\n    if(!calendarVerified)lines.push("⛔ ตรวจปฏิทินข่าวไม่ได้ — งดสร้างแผนใหม่ในรอบนี้");
     if(alerts.length)lines.push("แจ้งเตือน:",...alerts);
     for(const a of results){
       lines.push("",`${a.symbol}: 4H ${a.trend4h} / 1H ${a.trend1h} | ราคา ${fmt(a.price)} | RSI ${a.rsi.toFixed(1)} | spread ${fmt(a.spread)} | quote age ${a.quoteAge.toFixed(0)}s`);
