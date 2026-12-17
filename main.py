@@ -254,10 +254,20 @@ def send_telegram(message):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     body = urllib.parse.urlencode({"chat_id": chat_id, "text": message}).encode()
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"})
-    with urllib.request.urlopen(req, timeout=20) as response:
-        payload = json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=20) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # Telegram's response description is useful for diagnosing invalid chat IDs,
+        # blocked bots, and oversized messages. Never print the bot token.
+        detail = exc.read().decode("utf-8", errors="replace")
+        try:
+            detail = json.loads(detail).get("description", detail)
+        except Exception:
+            pass
+        raise DataError(f"Telegram ส่งข้อความไม่สำเร็จ (HTTP {exc.code}): {detail}") from None
     if not payload.get("ok"):
-        raise DataError("Telegram API ไม่ยอมรับข้อความ")
+        raise DataError(f"Telegram API ไม่ยอมรับข้อความ: {payload.get('description', 'ไม่ทราบสาเหตุ')}")
 
 def main():
     now = now_utc()
