@@ -33,9 +33,13 @@ def quote(symbol):
     q = get_json(f"{BASE}/{symbol}?allowStale=false")
     if q.get("marketState") != "open" or q.get("stale"):
         raise DataError(f"{symbol}: market closed or stale quote")
-    age = float(q.get("quoteAgeSeconds", 999999))
-    if age > MAX_QUOTE_AGE_SECONDS:
-        raise DataError(f"{symbol}: quote too old ({age:.0f}s)")
+    stamp = q.get("timestamp")
+    if not stamp:
+        raise DataError(f"{symbol}: quote timestamp missing")
+    quoted_at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    age = (datetime.now(timezone.utc) - quoted_at).total_seconds()
+    if age < -30 or age > MAX_QUOTE_AGE_SECONDS:
+        raise DataError(f"{symbol}: quote timestamp invalid or stale ({age:.0f}s)")
     return q
 
 def ema(values, period):
