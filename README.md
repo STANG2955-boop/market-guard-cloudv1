@@ -1,29 +1,28 @@
-# Market Guard Python - Telegram Analyst
+# Market Guard Python - Discord Analyst
 
-Python-based XAUUSD/BTCUSD analysis and Telegram alerts. No Cloudflare deployment is required and the system never sends broker orders.
+Python-based XAUUSD/BTCUSD analysis and Discord webhook alerts. No Cloudflare deployment is required and the system never sends broker orders.
+
+## Discord connection
+1. In Discord, open the server and channel where you want Market Guard reports.
+2. Open **Edit Channel -> Integrations -> Webhooks -> New Webhook** (server permissions may be required).
+3. Name the webhook (for example, Market Guard), select the destination channel, and copy its Webhook URL.
+4. In GitHub, open **Settings -> Secrets and variables -> Actions -> New repository secret**.
+5. Set the name to `DISCORD_WEBHOOK_URL` and paste the Webhook URL as the secret value.
+6. Save, then open **Actions -> Market Guard 3x Daily Monitor -> Run workflow** to test delivery.
+
+Treat the Webhook URL like a password. Do not paste it into chat, commit it to code, or publish it. If it is exposed, delete/rotate the webhook in Discord and update the GitHub secret. The workflow does not need Telegram Bot Token or Chat ID.
 
 ## Schedule
 - 09:37, 13:00 and 17:00 Asia/Bangkok via GitHub Actions.
 - Manual run is also available from Actions.
 - No overnight scan.
 
-## Telegram connection (fix "400 chat not found")
-1. Open the exact Telegram bot whose token is stored as GitHub Secret `TELEGRAM_BOT_TOKEN`.
-2. Press **Start** or send `/start` in its private chat.
-3. Download `telegram_setup.py` from this repository and run it locally with Python 3:
-   `python telegram_setup.py`
-4. Paste the bot token when prompted. Input is hidden; the script does not save or print the token.
-5. Copy the displayed private-chat ID into GitHub Settings -> Secrets and variables -> Actions -> `TELEGRAM_CHAT_ID`.
-6. Confirm `TELEGRAM_BOT_TOKEN` is the token for that same bot. Re-run the workflow manually.
-
-For a group: add the bot to the group, send `/start` or a message in that group, then run the helper again and use the negative group ID it displays. Do not publish either secret. If the helper reports a webhook conflict, disconnect the existing webhook before using getUpdates; do not share the token.
-
 ## Strategy settings
 - Markets: XAUUSD and BTCUSD.
 - Timeframes: 4H trend, 1H confirmation, 15M setup.
 - Closed candles only; maximum planned risk ceiling 1% per trade.
 - No forced daily trades; maximum three new plans per Bangkok day.
-- Telegram reports include Entry, SL, TP1 and TP2 when a valid setup exists.
+- Discord reports include Entry, SL, TP1 and TP2 when a valid setup exists. Long reports are split into multiple Discord messages to stay below message-size limits.
 
 ## Safety and limitations
 - No broker API and no automatic order placement.
