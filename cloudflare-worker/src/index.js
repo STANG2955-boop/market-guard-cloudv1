@@ -149,7 +149,8 @@ async function run(env, ctx, scheduled=false) {
   if(shouldSend){
     const lines=["🛡️ MARKET GUARD LIVE MONITOR",`เวลาไทย ${local.day} ${local.hhmm}`,"ตรวจราคาทุก 5 นาที | XAUUSD, BTCUSD","4H เทรนด์ / 1H ยืนยัน / 15M จังหวะ","ราคาเป็น feed อ้างอิง ไม่ใช่ราคา execution ของ Wisdom MT5"];
     if(btc)lines.push(`Binance BTCUSDT: ${fmt(btc)}`);
-    if(news)lines.push(`📰 ข่าว USD สำคัญใกล้เวลา: ${news.name||"USD event"}`);\n    if(!calendarVerified)lines.push("⛔ ตรวจปฏิทินข่าวไม่ได้ — งดสร้างแผนใหม่ในรอบนี้");
+    if(news)lines.push(`📰 ข่าว USD สำคัญใกล้เวลา: ${news.name||"USD event"}`);
+    if(!calendarVerified)lines.push("⛔ ตรวจปฏิทินข่าวไม่ได้ — งดสร้างแผนใหม่ในรอบนี้");
     if(alerts.length)lines.push("แจ้งเตือน:",...alerts);
     for(const a of results){
       lines.push("",`${a.symbol}: 4H ${a.trend4h} / 1H ${a.trend1h} | ราคา ${fmt(a.price)} | RSI ${a.rsi.toFixed(1)} | spread ${fmt(a.spread)} | quote age ${a.quoteAge.toFixed(0)}s`);
