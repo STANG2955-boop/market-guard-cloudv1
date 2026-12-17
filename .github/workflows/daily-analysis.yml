@@ -1,5 +1,9 @@
-name: Legacy Market Guard Manual Check
+name: Market Guard 3x Daily Monitor
 on:
+  schedule:
+    - cron: "37 2 * * *" # 09:37 Asia/Bangkok
+    - cron: "0 6 * * *"  # 13:00 Asia/Bangkok
+    - cron: "0 10 * * *" # 17:00 Asia/Bangkok
   workflow_dispatch:
 permissions:
   contents: write
@@ -14,7 +18,7 @@ jobs:
           python-version: "3.12"
       - name: Check Python syntax
         run: python -m py_compile main.py
-      - name: Run manual legacy analysis
+      - name: Run Market Guard analysis
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
