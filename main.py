@@ -131,7 +131,8 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
     trend_bars = candles(symbol, "4h")
     setup_bars = candles(symbol, "1h")
     entry_bars = candles(symbol, "15m")
-    trend, setup = trend_of(trend_bars), trend_of(setup_bars)
+    micro_bars = candles(symbol, "5m")
+    trend, setup, micro_trend = trend_of(trend_bars), trend_of(setup_bars), trend_of(micro_bars)
     closes = [float(b["close"]) for b in entry_bars]
     last, prev = entry_bars[-1], entry_bars[-2]
     last_close = float(last["close"])
@@ -157,7 +158,7 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
             side = None
 
     result = {
-        "symbol": symbol, "trend": trend, "setup": setup, "price": q["_mid"],
+        "symbol": symbol, "trend": trend, "setup": setup, "m5_trend": micro_trend, "price": q["_mid"],
         "spread": q["_ask"] - q["_bid"], "rsi": momentum, "side": side,
         "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
         "quote_time": q.get("timestamp"), "source": q.get("source", "unknown"),
@@ -182,9 +183,10 @@ def load_state():
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             state = json.load(f)
     except FileNotFoundError:
-        state = {"plans": {}, "daily_counts": {}, "last_run": None}
+        state = {"plans": {}, "daily_counts": {}, "trade_history": [], "last_run": None}
     state.setdefault("plans", {})
     state.setdefault("daily_counts", {})
+    state.setdefault("trade_history", [])
     return state
 
 def save_state(state):
@@ -201,7 +203,7 @@ def fmt(value):
 def plan_direction(plan):
     return plan["side"]
 
-def monitor_plan(plan, q, now):
+def monitor_plan(plan, q, now, trade_history):
     """Return alert lines and whether the plan changed/closed. Stops take priority on gaps."""
     alerts = []
     side = plan["side"]
@@ -231,10 +233,22 @@ def monitor_plan(plan, q, now):
 
     if sl_hit:
         plan["status"] = "SL_AFTER_TP1" if plan.get("tp1_hit") else "SL_HIT"
+        if plan.get("entered_at"):
+            trade_history.append({
+                "symbol": plan["symbol"], "side": side, "entry": plan.get("entry_observed_price", plan["entry"]),
+                "exit": price_for_exit, "closed_at": now.isoformat(), "result": "MIXED" if plan.get("tp1_hit") else "LOSS",
+                "tp1_hit": bool(plan.get("tp1_hit")), "sl": plan["sl"], "tp1": plan["tp1"], "tp2": plan["tp2"]
+            })
         alerts.append(f"🛑 {plan['symbol']} แตะ SL {fmt(plan['sl'])}" + (" (หลัง TP1)" if plan.get("tp1_hit") else ""))
         return alerts
     if tp2_hit:
         plan["status"] = "TP2_HIT"
+        if plan.get("entered_at"):
+            trade_history.append({
+                "symbol": plan["symbol"], "side": side, "entry": plan.get("entry_observed_price", plan["entry"]),
+                "exit": price_for_exit, "closed_at": now.isoformat(), "result": "WIN",
+                "tp1_hit": bool(plan.get("tp1_hit")), "sl": plan["sl"], "tp1": plan["tp1"], "tp2": plan["tp2"]
+            })
         alerts.append(f"🏁 {plan['symbol']} แตะ TP2 {fmt(plan['tp2'])} — ปิดแผนติดตาม")
         return alerts
     if tp1_hit and not plan.get("tp1_hit"):
@@ -278,7 +292,7 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
         lines += ["🔔 แจ้งเตือนแผนที่กำลังติดตาม:"] + alerts + [""]
     for r in results:
         lines += [
-            f"📊 {r['symbol']} | 4H: {r['trend']} | 1H: {r['setup']}",
+            f"📊 {r['symbol']} | 4H: {r['trend']} | 1H: {r['setup']} | M5: {r['m5_trend']}",
             f"ราคา: {fmt(r['price'])} | RSI 15M: {r['rsi']:.1f} | Spread: {fmt(r['spread'])}",
             f"Feed: {r['source']} | อายุราคา: {r.get('quote_age_seconds', 0):.0f} วินาที"
         ]
@@ -301,6 +315,14 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
             lines.append("แนวทาง: WAIT — ไม่มีสัญญาณครบเงื่อนไข")
         lines.append("")
     active = [p for p in state["plans"].values() if p["status"] in ("PENDING", "ACTIVE", "TP1_HIT")]
+    history = state.get("trade_history", [])
+    wins = sum(1 for item in history if item.get("result") == "WIN")
+    losses = sum(1 for item in history if item.get("result") == "LOSS")
+    mixed = sum(1 for item in history if item.get("result") == "MIXED")
+    decisive = wins + losses
+    win_rate = (wins / decisive * 100) if decisive else None
+    lines += ["📈 สถิติแผนที่ปิดแล้ว (สะสม):", f"ชนะ TP2: {wins} | แพ้ SL ก่อน TP1: {losses} | แตะ TP1 แล้วกลับ SL: {mixed}", f"Win Rate เฉพาะผลชนะ/แพ้ที่ชัดเจน: {win_rate:.1f}%" if win_rate is not None else "Win Rate: ยังมีข้อมูลผลลัพธ์ไม่พอ"]
+    lines.append("หมายเหตุ: สถิตินับเฉพาะแผนที่ราคาแตะ Entry แล้วและปิดที่ SL/TP2; ยังไม่ใช่ผลกำไรเงินจริงหรือ backtest")
     lines.append("📌 สถานะแผนที่ยังติดตาม:")
     if active:
         for p in active:
@@ -386,7 +408,7 @@ def main():
         try:
             q = quote(symbol)
             quotes[symbol] = q
-            alerts.extend(monitor_plan(plan, q, now))
+            alerts.extend(monitor_plan(plan, q, now, state["trade_history"]))
         except Exception as exc:
             errors.append(f"{symbol} ติดตามแผนเดิมไม่ได้: {type(exc).__name__}: {exc}")
 
