@@ -1,6 +1,8 @@
 name: Market Guard M15 Entry + H1 ICT Monitor
-# Bangkok schedule: 09:37, 13:00 and 17:00 daily.
-# GitHub Actions cron uses UTC; Bangkok is UTC+7.
+run-name: Market Guard scheduled analysis (${{ github.event_name }})
+
+# Bangkok time (UTC+7): 09:37, 13:00 and 17:00 every day.
+# GitHub Actions cron is UTC. Keep these three slots exact.
 on:
   schedule:
     - cron: "37 2 * * *" # 09:37 Asia/Bangkok
@@ -11,11 +13,14 @@ on:
     paths:
       - "main.py"
       - ".github/workflows/daily-analysis.yml"
+
 permissions:
   contents: write
+
 concurrency:
   group: market-guard-monitor
   cancel-in-progress: false
+
 jobs:
   monitor:
     runs-on: ubuntu-latest
@@ -25,9 +30,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Verify schedule and runtime context
+        run: |
+          echo "Event: $GITHUB_EVENT_NAME"
+          echo "Scheduled UTC: ${{ github.event.schedule || 'manual/push' }}"
+          echo "Runner UTC: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          echo "Expected Bangkok slots: 09:37, 13:00, 17:00"
       - name: Check Python syntax
         run: python -m py_compile main.py
-      - name: Run Market Guard analysis
+      - name: Run Market Guard analysis and send Discord report
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python main.py
@@ -42,3 +53,34 @@ jobs:
           else
             echo "No state changes to commit."
           fi
+      - name: Send workflow failure alert to Discord
+        if: failure()
+        continue-on-error: true
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "DISCORD_WEBHOOK_URL is not configured; cannot send failure alert."
+            exit 0
+          fi
+          python - <<'PY'
+          import json, os, urllib.request
+          payload = {
+              "content": (
+                  "🚨 MARKET GUARD — Workflow ทำงานไม่สำเร็จ\\n"
+                  f"Event: {os.environ.get('EVENT_NAME')}\\n"
+                  f"ตรวจสอบรายละเอียด: {os.environ.get('WORKFLOW_URL')}"
+              ),
+              "allowed_mentions": {"parse": []}
+          }
+          req = urllib.request.Request(
+              os.environ["DISCORD_WEBHOOK_URL"],
+              data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+              headers={"Content-Type": "application/json", "User-Agent": "MarketGuard/2.0"}
+          )
+          with urllib.request.urlopen(req, timeout=20) as response:
+              if response.status not in (200, 204):
+                  raise SystemExit(f"Discord failure alert returned HTTP {response.status}")
+          PY
