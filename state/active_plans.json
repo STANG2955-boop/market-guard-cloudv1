@@ -2,5 +2,34 @@
   "plans": {},
   "daily_counts": {},
   "trade_history": [],
-  "last_run": "2026-12-18T03:20:58.943988+00:00"
+  "last_run": "2026-12-18T04:30:18.762572+00:00",
+  "signal_log": [
+    {
+      "time": "2026-12-18T04:30:18.762572+00:00",
+      "symbol": "XAUUSD",
+      "status": "REJECTED",
+      "side": null,
+      "price": 3671.511,
+      "closed_bar_time": "2026-12-16T10:15:00Z",
+      "forming_bar_time": "2026-12-18T04:30:00Z",
+      "reasons": [
+        "แนวโน้ม 4H (BUY) และ 1H (SIDEWAYS) ไม่ไปทางเดียวกัน",
+        "แท่ง 15M ล่าสุดยังไม่ปิดทะลุ High ของแท่งก่อนหน้า"
+      ],
+      "preview_reason": null
+    },
+    {
+      "time": "2026-12-18T04:30:18.762572+00:00",
+      "symbol": "BTCUSD",
+      "status": "REJECTED",
+      "side": null,
+      "price": 44673.46,
+      "closed_bar_time": "2026-12-16T12:15:00Z",
+      "forming_bar_time": "2026-12-18T04:30:00Z",
+      "reasons": [
+        "แนวโน้ม 4H (SIDEWAYS) และ 1H (SELL) ไม่ไปทางเดียวกัน"
+      ],
+      "preview_reason": null
+    }
+  ]
 }
