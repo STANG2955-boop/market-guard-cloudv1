@@ -344,6 +344,7 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
         if r.get("crosscheck_unavailable"):
             lines.append("⛔ ตรวจสอบราคา BTC จากแหล่งที่สองไม่ได้ — งดเปิดแผนใหม่")
             r["no_entry_reasons"] = ["แหล่งตรวจสอบ BTC อิสระ (Binance) ใช้งานไม่ได้ จึงไม่ยืนยันความถูกต้องของราคา"]
+            r["preview_side"] = None
         if r.get("news_blocked"):
             lines.append("⛔ ใกล้ข่าว USD สำคัญ — งดสร้างแผนใหม่ในรอบนี้")
         if r["side"]:
@@ -478,6 +479,8 @@ def main():
                     result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
                     result["source_conflict"] = True
                     result["crosscheck_unavailable"] = True
+                    result["preview_side"] = None
+                    result["preview_reason"] = None
                 else:
                     divergence = abs(result["price"] - btc_reference["price"]) / btc_reference["price"] * 100
                     result["binance_spot"] = btc_reference["price"]
@@ -486,11 +489,15 @@ def main():
                         result["side"] = None
                         result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
                         result["source_conflict"] = True
+                        result["preview_side"] = None
+                        result["preview_reason"] = None
 
             if news_block:
                 result["side"] = None
                 result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
                 result["news_blocked"] = True
+                result["preview_side"] = None
+                result["preview_reason"] = None
 
             results.append(result)
             signal_status = "CONFIRMED" if result.get("side") else ("WAIT_FOR_CLOSE" if result.get("preview_side") else "REJECTED")
