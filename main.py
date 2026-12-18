@@ -157,8 +157,25 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
         else:
             side = None
 
+    no_entry_reasons = []
+    if side is None:
+        if trend != setup:
+            no_entry_reasons.append(f"แนวโน้ม 4H ({trend}) และ 1H ({setup}) ไม่ไปทางเดียวกัน")
+        elif trend not in ("BUY", "SELL"):
+            no_entry_reasons.append("แนวโน้ม 4H/1H ยังเป็น SIDEWAYS ไม่ชัดเจน")
+        if trend == "BUY" and not (last_close > float(prev["high"])):
+            no_entry_reasons.append("แท่ง 15M ล่าสุดยังไม่ปิดทะลุ High ของแท่งก่อนหน้า")
+        elif trend == "SELL" and not (last_close < float(prev["low"])):
+            no_entry_reasons.append("แท่ง 15M ล่าสุดยังไม่ปิดต่ำกว่า Low ของแท่งก่อนหน้า")
+        if trend == "BUY" and not (48 <= momentum <= 68):
+            no_entry_reasons.append(f"RSI 15M {momentum:.1f} อยู่นอกช่วง BUY 48–68")
+        elif trend == "SELL" and not (32 <= momentum <= 52):
+            no_entry_reasons.append(f"RSI 15M {momentum:.1f} อยู่นอกช่วง SELL 32–52")
+        if not no_entry_reasons:
+            no_entry_reasons.append("ไม่ผ่านเงื่อนไขคำนวณความเสี่ยง/Stop Loss")
     result = {
         "symbol": symbol, "trend": trend, "setup": setup, "m5_trend": micro_trend, "price": q["_mid"],
+        "no_entry_reasons": no_entry_reasons,
         "spread": q["_ask"] - q["_bid"], "rsi": momentum, "side": side,
         "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
         "quote_time": q.get("timestamp"), "source": q.get("source", "unknown"),
@@ -172,10 +189,12 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
             result["side"] = None
             result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
             result["source_conflict"] = True
+            result["no_entry_reasons"] = ["ราคา BTCUSD จาก feed โบรกเกอร์เบี่ยงเบนจาก Binance Spot เกินเกณฑ์ 0.75%"]
     if news_block:
         result["side"] = None
         result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
         result["news_blocked"] = True
+        result["no_entry_reasons"] = ["อยู่ในช่วงหลีกเลี่ยงข่าว USD ความสำคัญสูง"]
     return result
 
 def load_state():
@@ -302,6 +321,7 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
             lines.append("⛔ ไม่ผ่านการตรวจสอบราคาอิสระ/แหล่งข้อมูล — งดเปิดแผนใหม่")
         if r.get("crosscheck_unavailable"):
             lines.append("⛔ ตรวจสอบราคา BTC จากแหล่งที่สองไม่ได้ — งดเปิดแผนใหม่")
+            r["no_entry_reasons"] = ["แหล่งตรวจสอบ BTC อิสระ (Binance) ใช้งานไม่ได้ จึงไม่ยืนยันความถูกต้องของราคา"]
         if r.get("news_blocked"):
             lines.append("⛔ ใกล้ข่าว USD สำคัญ — งดสร้างแผนใหม่ในรอบนี้")
         if r["side"]:
@@ -312,7 +332,9 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
                 "สถานะเริ่มต้น: PENDING — ยังไม่ถือว่าเข้าออเดอร์"
             ]
         else:
-            lines.append("แนวทาง: WAIT — ไม่มีสัญญาณครบเงื่อนไข")
+            lines.append("แนวทาง: WAIT — ยังไม่เข้าเงื่อนไข")
+            for reason in r.get("no_entry_reasons", []):
+                lines.append(f"เหตุผล: {reason}")
         lines.append("")
     active = [p for p in state["plans"].values() if p["status"] in ("PENDING", "ACTIVE", "TP1_HIT")]
     history = state.get("trade_history", [])
