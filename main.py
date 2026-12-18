@@ -48,6 +48,22 @@ def quote(symbol):
     q["_mid"] = (bid + ask) / 2
     return q
 
+def candle_timestamp(bar, symbol, interval):
+    raw = bar.get("time") or bar.get("timestamp") or bar.get("openTime")
+    if raw is None:
+        raise DataError(f"{symbol} {interval}: แท่งล่าสุดไม่มี timestamp")
+    try:
+        if isinstance(raw, (int, float)):
+            stamp = datetime.fromtimestamp(raw / 1000 if raw > 10_000_000_000 else raw, timezone.utc)
+        else:
+            stamp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            stamp = stamp.astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
+        raise DataError(f"{symbol} {interval}: timestamp แท่งเทียนไม่ถูกต้อง ({raw})") from None
+    return stamp
+
 def candles(symbol, interval, limit=160, include_open=False):
     query = urllib.parse.urlencode({"interval": interval, "limit": limit})
     payload = get_json(f"{BASE}/{symbol}/ohlc?{query}")
@@ -55,6 +71,18 @@ def candles(symbol, interval, limit=160, include_open=False):
     closed = [b for b in all_bars if not b.get("isOpen", False)]
     if len(closed) < 60:
         raise DataError(f"{symbol} {interval}: แท่งเทียนปิดไม่พอ ({len(closed)})")
+
+    interval_seconds = {"4h": 4 * 3600, "1h": 3600, "15m": 15 * 60}.get(interval)
+    if interval_seconds is None:
+        raise DataError(f"{symbol} {interval}: ไม่รองรับช่วงเวลา")
+    last_closed_time = candle_timestamp(closed[-1], symbol, interval)
+    age = (now_utc() - last_closed_time).total_seconds()
+    max_age = 2 * interval_seconds + 5 * 60
+    if age < -5 * 60 or age > max_age:
+        raise DataError(
+            f"{symbol} {interval}: ข้อมูลแท่งปิดล่าสุดเก่าหรือเวลาไม่ถูกต้อง "
+            f"(อายุ {age / 60:.0f} นาที, เกณฑ์ไม่เกิน {max_age / 60:.0f} นาที)"
+        )
     return all_bars if include_open else closed
 
 def ema(values, period):
@@ -363,8 +391,8 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
     lines = [
         "🛡️ MARKET GUARD — รอบตรวจตลาด",
         f"เวลา: {local:%d/%m/%Y %H:%M} (เวลาไทย)",
-        "สินทรัพย์: XAUUSD, BTCUSD | ตรวจ 3 รอบ/วัน",
-        "กรอบ: 4H ทิศทางใหญ่ | H1 ตรวจ ICT จากแท่งปิดทุกชั่วโมง | M15 หาและยืนยันจุดเข้า",
+        "สินทรัพย์: XAUUSD, BTCUSD | ตั้งตรวจทุก 1 ชั่วโมง",
+        "กรอบ: 4H ทิศทางใหญ่ | H1 ตรวจ ICT จากแท่งปิด | M15 ตรวจโครงสร้างและยืนยันจุดเข้า",
         "ราคา XAUUSD/BTCUSD อ้างอิง Biquote; BTC มีตัวเทียบ BTCUSDT Spot จาก Binance",
         "ราคาอาจต่างจาก Wisdom MT5 CFD และไม่ใช่ราคา execution ของบัญชีคุณ",
         ""
@@ -381,6 +409,14 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
     if alerts:
         lines += ["🔔 แจ้งเตือนแผนที่กำลังติดตาม:"] + alerts + [""]
     for r in results:
+        if r.get("data_error"):
+            lines += [
+                f"🛑 {r['symbol']} | ข้อมูลไม่พร้อม — งดสัญญาณ",
+                "สถานะ: DATA STALE / INVALID — NO ENTRY",
+                f"เหตุผล: {r['data_error']}",
+                ""
+            ]
+            continue
         lines += [
             f"📊 {r['symbol']} | 4H: {r['trend']} | H1: {r['setup']} | Entry: M15",
             f"ราคา: {fmt(r['price'])} | RSI M15: {r['rsi']:.1f} | Spread: {fmt(r['spread'])}",
@@ -406,18 +442,18 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
             lines.append("⛔ ใกล้ข่าว USD สำคัญ — งดสร้างแผนใหม่ในรอบนี้")
         if r["side"]:
             lines += [
-                "🟢 CONFIRMED — H1 ผ่านตัวกรอง ICT และแท่ง M15 ปิดยืนยันจุดเข้าแล้ว",
+                "🟢 เข้าได้ตามเงื่อนไขระบบ (CONFIRMED) — 4H/H1 สอดคล้อง, ICT H1 ผ่าน และแท่ง M15 ปิดยืนยันจุดเข้าแล้ว",
                 f"แผนใหม่ที่ต้องเฝ้าดู: {r['side']}",
                 f"Entry: {fmt(r['entry'])} | SL: {fmt(r['sl'])}",
                 f"TP1: {fmt(r['tp1'])} | TP2: {fmt(r['tp2'])}",
                 "สถานะเริ่มต้น: PENDING — ยังไม่ถือว่าเข้าออเดอร์"
             ]
         elif r.get("preview_side"):
-            lines.append(f"🟡 WAIT FOR CLOSE — มีจุดเข้า {r['preview_side']} ระหว่างแท่ง M15 แต่แท่งยังไม่ปิด")
+            lines.append(f"🟡 รอแท่ง M15 ปิด (WAIT FOR CLOSE) — พบเค้าจุดเข้า {r['preview_side']} แต่ยังยืนยันไม่ได้")
             lines.append(f"เหตุผล: {r.get('preview_reason')}")
             lines.append("ให้รอแท่ง M15 ปิดก่อน จึงจะยืนยันจุดเข้าได้")
         else:
-            lines.append("🔴 REJECTED / WAIT — เงื่อนไข H1 หรือจุดเข้า M15 ยังไม่ครบ")
+            lines.append("🔴 ยังเข้าไม่ได้ (REJECTED / WAIT) — เงื่อนไข H1 หรือจุดเข้า M15 ยังไม่ครบ")
             for reason in r.get("no_entry_reasons", []):
                 lines.append(f"เหตุผล: {reason}")
         lines.append("")
@@ -575,7 +611,9 @@ def main():
                 state["daily_counts"][local_day] = state["daily_counts"].get(local_day, 0) + 1
                 alerts.append(f"🆕 {symbol} สร้างแผน {result['side']} ใหม่: Entry {fmt(result['entry'])}, SL {fmt(result['sl'])}, TP1 {fmt(result['tp1'])}, TP2 {fmt(result['tp2'])} — รอราคาแตะ")
         except Exception as exc:
-            errors.append(f"{symbol}: {type(exc).__name__}: {exc}")
+            detail = f"{type(exc).__name__}: {exc}"
+            errors.append(f"{symbol}: {detail}")
+            results.append({"symbol": symbol, "data_error": detail})
 
     state["last_run"] = now.isoformat()
     message = build_message(results, errors, alerts, state, now, btc_reference, calendar_events, calendar_error)
