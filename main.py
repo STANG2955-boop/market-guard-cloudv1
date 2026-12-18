@@ -314,8 +314,8 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
     lines = [
         "🛡️ MARKET GUARD — รอบตรวจตลาด",
         f"เวลา: {local:%d/%m/%Y %H:%M} (เวลาไทย)",
-        "สินทรัพย์: XAUUSD, BTCUSD | ตรวจ 3 รอบ/วัน",
-        "กรอบ: 4H แนวโน้ม | 1H ยืนยัน | 15M หาจังหวะ",
+        "สินทรัพย์: XAUUSD, BTCUSD | ตรวจทุก 15 นาที",
+        "กรอบ: 4H แนวโน้ม | 1H ยืนยัน | 15M รอสัญญาณระหว่างแท่งและยืนยันหลังปิด",
         "ราคา XAUUSD/BTCUSD อ้างอิง Biquote; BTC มีตัวเทียบ BTCUSDT Spot จาก Binance",
         "ราคาอาจต่างจาก Wisdom MT5 CFD และไม่ใช่ราคา execution ของบัญชีคุณ",
         ""
