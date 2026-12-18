@@ -1,9 +1,11 @@
 name: Market Guard M15 Entry + H1 ICT Monitor
-# Hourly monitoring: 4H bias + closed H1 ICT filter + M15 entry confirmation.
-# GitHub scheduled runs can be delayed during periods of high Actions load.
+# Bangkok schedule: 09:37, 13:00 and 17:00 daily.
+# GitHub Actions cron uses UTC; Bangkok is UTC+7.
 on:
   schedule:
-    - cron: "0 * * * *" # ทุกชั่วโมง นาทีที่ 00 (เวลาไทย)
+    - cron: "37 2 * * *" # 09:37 Asia/Bangkok
+    - cron: "0 6 * * *"  # 13:00 Asia/Bangkok
+    - cron: "0 10 * * *" # 17:00 Asia/Bangkok
   workflow_dispatch:
   push:
     paths:
