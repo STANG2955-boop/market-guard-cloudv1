@@ -177,9 +177,8 @@ def backtest(symbol, data):
 def main():
     reports=[]
     for sym in SYMBOLS:
-        fetch=fetch_xau if sym=="XAUUSD" else fetch_btc
         try:
-            data={tf:fetch(tf) for tf in TIMEFRAMES}
+            data={tf:fetch_biquote(sym,tf) for tf in TIMEFRAMES}
             report=backtest(sym,data)
             report["data_source"]="Biquote OHLC feed — same source family as production Market Guard"
             reports.append(report)
