@@ -15,7 +15,7 @@ BINANCE_REFERENCE_URL = "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUS
 BTC_SOURCE_DIVERGENCE_LIMIT_PCT = 0.75
 MAX_NEW_PLANS_PER_DAY = 3
 RISK_PERCENT = 1.0
-PENDING_EXPIRY_HOURS = 24
+PENDING_EXPIRY_HOURS = 24  # pending plan expiry; 15m candle confirmation enabled
 
 class DataError(Exception):
     pass
