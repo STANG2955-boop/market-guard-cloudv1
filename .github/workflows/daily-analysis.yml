@@ -1,5 +1,5 @@
-name: Market Guard H1 ICT Monitor
-# Three scheduled H1 analysis reports per Bangkok day.
+name: Market Guard M15 Entry + H1 ICT Monitor
+# Three scheduled reports per Bangkok day: H1 ICT filter + M15 entry search.
 on:
   schedule:
     - cron: "37 2 * * *" # 09:37 Asia/Bangkok
