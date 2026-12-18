@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 END = datetime.now(timezone.utc).replace(second=0, microsecond=0)
-START = END - timedelta(days=20)  # AlgoSpecial preview is capped at 2,000 rows/request.
+START = END - timedelta(days=18)  # Keep M15 request below the 2,000-row preview cap.
 OUT = Path("backtest-results")
 OUT.mkdir(exist_ok=True)
 USER_AGENT = "MarketGuard-Research/1.0"
@@ -47,7 +47,12 @@ def fetch_xau(tf):
     params = urllib.parse.urlencode({"symbol":"XAUUSD","tf":tf,
         "from":START.date().isoformat(),"to":END.date().isoformat(),"format":"json"})
     payload = get_json("https://www.algospecial.com/api/ohlc.php?"+params)
-    rows = payload.get("data", payload if isinstance(payload, list) else [])
+    rows = payload if isinstance(payload, list) else payload.get("data", [])
+    if isinstance(rows, dict):
+        rows = rows.get("bars", rows.get("candles", rows.get("rows", [])))
+    if not isinstance(rows, list):
+        raise ValueError(f"unexpected XAU payload schema: {list(payload) if isinstance(payload,dict) else type(payload).__name__}")
+    print(f"XAU {tf}: provider returned {len(rows)} rows")
     bars = [normalize(x) for x in rows]
     return sorted({b["t"]:b for b in bars}.values(), key=lambda x:x["t"])
 
@@ -130,7 +135,8 @@ def metrics(trades):
 
 def backtest(symbol, data):
     m15,h1,h4=(data[x] for x in ("M15","H1","H4"))
-    if min(map(len,(m15,h1,h4)))<60: raise ValueError("insufficient bars")
+    counts = {"M15":len(m15),"H1":len(h1),"H4":len(h4)}
+    if min(counts.values())<60: raise ValueError(f"insufficient bars: {counts}")
     trades=[]; last_exit=-1
     for i in range(60,len(m15)-2):
         signal_bar=m15[i]
