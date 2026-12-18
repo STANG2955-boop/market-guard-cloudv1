@@ -49,6 +49,9 @@ jobs:
           git add state/active_plans.json
           if ! git diff --cached --quiet; then
             git commit -m "Update Market Guard state and trade statistics"
+            # Rebase onto the latest default branch to avoid fetch-first failures
+            # when a workflow run overlaps with a configuration commit.
+            git pull --rebase origin main
             git push
           else
             echo "No state changes to commit."
