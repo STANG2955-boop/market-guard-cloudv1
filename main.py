@@ -496,6 +496,7 @@ def main():
                 result["news_blocked"] = True
 
             results.append(result)
+            signal_status = "CONFIRMED" if result.get("side") else "REJECTED"
             state.setdefault("signal_log", []).append({
                 "time": now.isoformat(), "symbol": symbol, "status": signal_status,
                 "price": result.get("price"), "closed_bar_time": result.get("closed_bar_time"),
