@@ -332,10 +332,18 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
         lines += ["🔔 แจ้งเตือนแผนที่กำลังติดตาม:"] + alerts + [""]
     for r in results:
         lines += [
-            f"📊 {r['symbol']} | 4H: {r['trend']} | 1H: {r['setup']} | M5: {r['m5_trend']}",
+            f"📊 {r['symbol']} | 4H: {r['trend']} | 1H: {r['setup']}",
             f"ราคา: {fmt(r['price'])} | RSI 1H: {r['rsi']:.1f} | Spread: {fmt(r['spread'])}",
             f"Feed: {r['source']} | อายุราคา: {r.get('quote_age_seconds', 0):.0f} วินาที"
         ]
+        ict = r.get("ict", {})
+        if ict:
+            lines.append("ICT H1: "
+                + ("ผ่าน" if ict.get("sweep") else "ไม่ผ่าน") + " Liquidity Sweep | "
+                + ("ผ่าน" if ict.get("displacement") else "ไม่ผ่าน") + " Displacement | "
+                + ("ผ่าน" if ict.get("fvg") else "ไม่ผ่าน") + " FVG")
+            if ict.get("sweep_level") is not None:
+                lines.append(f"ICT Sweep level: {fmt(ict['sweep_level'])}")
         if r.get("binance_spot") is not None:
             lines.append(f"เทียบ Binance Spot: {fmt(r['binance_spot'])} | ต่าง {r['binance_divergence_pct']:.3f}%")
         if r.get("source_conflict"):
@@ -347,7 +355,7 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
             lines.append("⛔ ใกล้ข่าว USD สำคัญ — งดสร้างแผนใหม่ในรอบนี้")
         if r["side"]:
             lines += [
-                "🟢 CONFIRMED — แท่ง 1H ปิดแล้วและผ่านเงื่อนไขครบ",
+                "🟢 CONFIRMED — แท่ง 1H ปิดแล้วและผ่านเงื่อนไข ICT ครบ",
                 f"แผนใหม่ที่ต้องเฝ้าดู: {r['side']}",
                 f"Entry: {fmt(r['entry'])} | SL: {fmt(r['sl'])}",
                 f"TP1: {fmt(r['tp1'])} | TP2: {fmt(r['tp2'])}",
