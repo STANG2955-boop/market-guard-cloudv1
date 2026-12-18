@@ -1,8 +1,10 @@
-name: Market Guard 3x Daily Monitor
-# Every 15 minutes, one minute before each 15m candle close (Bangkok time).
+name: Market Guard H1 ICT Monitor
+ # Three scheduled H1 analysis reports per Bangkok day.
 on:
   schedule:
-    - cron: "7,22,37,52 * * * *" # 14,29,44,59 Asia/Bangkok
+    - cron: "37 2 * * *" # 09:37 Asia/Bangkok
+    - cron: "0 6 * * *"  # 13:00 Asia/Bangkok
+    - cron: "0 10 * * *" # 17:00 Asia/Bangkok
   workflow_dispatch:
   push:
     paths:
