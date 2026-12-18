@@ -2,7 +2,7 @@
   "plans": {},
   "daily_counts": {},
   "trade_history": [],
-  "last_run": "2026-12-18T07:26:33.776189+00:00",
+  "last_run": "2026-12-18T07:47:48.982776+00:00",
   "signal_log": [
     {
       "time": "2026-12-18T04:30:18.762572+00:00",
@@ -106,6 +106,34 @@
       "forming_bar_time": "2026-12-18T06:30:00Z",
       "reasons": [
         "ทิศทาง 4H (SIDEWAYS) กับโครงสร้าง 1H (SELL) ยังไม่สอดคล้อง"
+      ],
+      "preview_reason": null
+    },
+    {
+      "time": "2026-12-18T07:47:48.982776+00:00",
+      "symbol": "XAUUSD",
+      "status": "REJECTED",
+      "side": null,
+      "price": 3670.882,
+      "closed_bar_time": "2026-12-18T06:00:00Z",
+      "entry_bar_time": "2026-12-18T07:30:00Z",
+      "forming_bar_time": "2026-12-18T07:45:00Z",
+      "reasons": [
+        "ทิศทาง 4H (SELL) กับโครงสร้าง 1H (SIDEWAYS) ยังไม่สอดคล้อง"
+      ],
+      "preview_reason": null
+    },
+    {
+      "time": "2026-12-18T07:47:48.982776+00:00",
+      "symbol": "BTCUSD",
+      "status": "REJECTED",
+      "side": null,
+      "price": 44838.1,
+      "closed_bar_time": "2026-12-18T06:00:00Z",
+      "entry_bar_time": "2026-12-18T07:30:00Z",
+      "forming_bar_time": "2026-12-18T07:45:00Z",
+      "reasons": [
+        "ทิศทาง 4H (SELL) กับโครงสร้าง 1H (SIDEWAYS) ยังไม่สอดคล้อง"
       ],
       "preview_reason": null
     }
