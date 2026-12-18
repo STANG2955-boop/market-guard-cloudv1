@@ -15,7 +15,7 @@ BINANCE_REFERENCE_URL = "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUS
 BTC_SOURCE_DIVERGENCE_LIMIT_PCT = 0.75
 MAX_NEW_PLANS_PER_DAY = 3
 RISK_PERCENT = 1.0
-PENDING_EXPIRY_HOURS = 24  # pending plan expiry; 15m candle confirmation enabled
+PENDING_EXPIRY_HOURS = 24  # pending plan expiry; M15 entry + closed H1 ICT filter
 
 class DataError(Exception):
     pass
@@ -155,63 +155,113 @@ def ict_structure(bars, side):
 
 
 def analyze(symbol, q, btc_reference=None, news_block=None):
+    """Use closed H1 candles for ICT confirmation and M15 candles for entry timing."""
     trend_bars = candles(symbol, "4h")
     setup_bars = candles(symbol, "1h")
+    entry_all_bars = candles(symbol, "15m", include_open=True)
+    entry_bars = [b for b in entry_all_bars if not b.get("isOpen", False)]
+    forming_bars = [b for b in entry_all_bars if b.get("isOpen", False)]
+    forming = forming_bars[-1] if forming_bars else None
+
     trend, setup = trend_of(trend_bars), trend_of(setup_bars)
-    closes = [float(x["close"]) for x in setup_bars]
-    last = setup_bars[-1]
-    momentum, volatility = rsi(closes), atr(setup_bars)
+    candidate = trend if trend == setup and trend in ("BUY", "SELL") else None
+
+    h1_last = setup_bars[-1]
+    m15_last, m15_prev = entry_bars[-1], entry_bars[-2]
+    m15_closes = [float(b["close"]) for b in entry_bars]
+    momentum = rsi(m15_closes)
+    volatility = atr(entry_bars)
+
+    ict = ict_structure(setup_bars, candidate) if candidate else {}
+    ict_ok = bool(candidate and ict.get("sweep") and ict.get("displacement") and ict.get("fvg"))
+    rsi_ok = (48 <= momentum <= 68) if candidate == "BUY" else ((32 <= momentum <= 52) if candidate == "SELL" else False)
+
+    last_close = float(m15_last["close"])
+    if candidate == "BUY":
+        m15_entry_confirmed = last_close > float(m15_prev["high"])
+    elif candidate == "SELL":
+        m15_entry_confirmed = last_close < float(m15_prev["low"])
+    else:
+        m15_entry_confirmed = False
+
     side = None
     entry = sl = tp1 = tp2 = None
-    candidate = trend if trend == setup and trend in ("BUY", "SELL") else None
-    ict = {}
-    if candidate:
-        ict = ict_structure(setup_bars, candidate)
-        rsi_ok = 48 <= momentum <= 68 if candidate == "BUY" else 32 <= momentum <= 52
-        if ict["sweep"] and ict["displacement"] and ict["fvg"] and rsi_ok:
-            side = candidate
-            entry = q["_ask"] if side == "BUY" else q["_bid"]
-            if side == "BUY":
-                sl = min(ict["sweep_level"], float(last["low"]), entry-1.2*volatility)
-                risk = entry-sl
-                if risk > 0: tp1, tp2 = entry+1.5*risk, entry+2.2*risk
-                else: side = None
+    if candidate and ict_ok and m15_entry_confirmed and rsi_ok:
+        side = candidate
+        entry = q["_ask"] if side == "BUY" else q["_bid"]
+        if side == "BUY":
+            sl = min(float(m15_last["low"]), entry - 1.2 * volatility)
+            risk = entry - sl
+            if risk > 0:
+                tp1, tp2 = entry + 1.5 * risk, entry + 2.2 * risk
             else:
-                sl = max(ict["sweep_level"], float(last["high"]), entry+1.2*volatility)
-                risk = sl-entry
-                if risk > 0: tp1, tp2 = entry-1.5*risk, entry-2.2*risk
-                else: side = None
+                side = None
+        else:
+            sl = max(float(m15_last["high"]), entry + 1.2 * volatility)
+            risk = sl - entry
+            if risk > 0:
+                tp1, tp2 = entry - 1.5 * risk, entry - 2.2 * risk
+            else:
+                side = None
+
+    preview_side = None
+    preview_reason = None
+    if side is None and forming is not None and candidate and ict_ok:
+        live_high, live_low = float(forming["high"]), float(forming["low"])
+        live_close = float(forming["close"])
+        live_rsi = rsi(m15_closes + [live_close])
+        if candidate == "BUY" and live_high > float(m15_last["high"]) and 48 <= live_rsi <= 68:
+            preview_side = "BUY"
+            preview_reason = f"แท่ง 15M ที่กำลังก่อตัวทะลุ High ของแท่งปิดล่าสุดแล้ว แต่ยังไม่ปิดยืนยัน (RSI ระหว่างแท่ง {live_rsi:.1f})"
+        elif candidate == "SELL" and live_low < float(m15_last["low"]) and 32 <= live_rsi <= 52:
+            preview_side = "SELL"
+            preview_reason = f"แท่ง 15M ที่กำลังก่อตัวหลุด Low ของแท่งปิดล่าสุดแล้ว แต่ยังไม่ปิดยืนยัน (RSI ระหว่างแท่ง {live_rsi:.1f})"
+
     reasons = []
     if trend != setup:
         reasons.append(f"ทิศทาง 4H ({trend}) กับโครงสร้าง 1H ({setup}) ยังไม่สอดคล้อง")
     elif trend not in ("BUY", "SELL"):
         reasons.append("แนวโน้ม 4H/1H ยัง SIDEWAYS")
     if candidate:
-        if not ict["sweep"]: reasons.append("ICT Liquidity Sweep: ไม่พบการกวาด liquidity และปิดกลับในช่วง 5 แท่ง H1 ล่าสุด")
-        if not ict["displacement"]: reasons.append("ICT Displacement: แท่ง H1 ล่าสุดไม่มี body ตามทิศทาง >= 1.2 เท่าค่าเฉลี่ย 10 แท่งก่อนหน้า")
-        if not ict["fvg"]: reasons.append("ICT FVG: ไม่พบช่องว่าง 3 แท่งตามทิศทางในแท่ง H1 ล่าสุด")
-        if candidate == "BUY" and not (48 <= momentum <= 68): reasons.append(f"RSI 1H {momentum:.1f} อยู่นอกช่วง BUY 48–68")
-        if candidate == "SELL" and not (32 <= momentum <= 52): reasons.append(f"RSI 1H {momentum:.1f} อยู่นอกช่วง SELL 32–52")
-    if side is None and not reasons: reasons.append("ไม่ผ่านการคำนวณความเสี่ยงหรือ Stop Loss")
+        if not ict.get("sweep"):
+            reasons.append("ICT H1 Liquidity Sweep: ไม่พบการกวาด liquidity และปิดกลับในช่วง 5 แท่ง H1 ล่าสุด")
+        if not ict.get("displacement"):
+            reasons.append("ICT H1 Displacement: แท่ง H1 ล่าสุดไม่มี body ตามทิศทาง >= 1.2 เท่าค่าเฉลี่ย 10 แท่งก่อนหน้า")
+        if not ict.get("fvg"):
+            reasons.append("ICT H1 FVG: ไม่พบช่องว่าง 3 แท่งตามทิศทางในแท่ง H1 ล่าสุด")
+        if not m15_entry_confirmed:
+            reasons.append("M15: แท่ง 15M ที่ปิดล่าสุดยังไม่ทะลุ High/Low ของแท่งก่อนหน้าตามทิศทาง")
+        if not rsi_ok:
+            reasons.append(f"RSI M15 {momentum:.1f} อยู่นอกช่วง " + ("BUY 48–68" if candidate == "BUY" else "SELL 32–52"))
+    if side is None and not reasons and not preview_side:
+        reasons.append("ไม่ผ่านการคำนวณความเสี่ยงหรือ Stop Loss")
+
     result = {
-        "symbol":symbol, "trend":trend, "setup":setup, "price":q["_mid"], "spread":q["_ask"]-q["_bid"],
-        "no_entry_reasons":reasons, "ict":ict, "rsi":momentum, "side":side,
-        "entry":entry, "sl":sl, "tp1":tp1, "tp2":tp2,
-        "quote_time":q.get("timestamp"), "source":q.get("source","unknown"),
-        "quote_age_seconds":(now_utc()-datetime.fromisoformat(q["timestamp"].replace("Z","+00:00"))).total_seconds(),
-        "closed_bar_time":last.get("time") or last.get("timestamp") or last.get("openTime")
+        "symbol": symbol, "trend": trend, "setup": setup, "price": q["_mid"],
+        "no_entry_reasons": reasons, "ict": ict, "rsi": momentum, "side": side,
+        "preview_side": preview_side, "preview_reason": preview_reason,
+        "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
+        "quote_time": q.get("timestamp"), "source": q.get("source", "unknown"),
+        "quote_age_seconds": (now_utc() - datetime.fromisoformat(q["timestamp"].replace("Z", "+00:00"))).total_seconds(),
+        "closed_bar_time": h1_last.get("time") or h1_last.get("timestamp") or h1_last.get("openTime"),
+        "entry_bar_time": m15_last.get("time") or m15_last.get("timestamp") or m15_last.get("openTime"),
+        "forming_bar_time": (forming.get("time") or forming.get("timestamp") or forming.get("openTime")) if forming else None
     }
     if symbol == "BTCUSD" and btc_reference:
-        divergence = abs(q["_mid"]-btc_reference["price"])/btc_reference["price"]*100
+        divergence = abs(q["_mid"] - btc_reference["price"]) / btc_reference["price"] * 100
         result["binance_spot"] = btc_reference["price"]
         result["binance_divergence_pct"] = divergence
         if divergence > BTC_SOURCE_DIVERGENCE_LIMIT_PCT:
             result["side"] = None
+            result["preview_side"] = None
+            result["preview_reason"] = None
             result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
             result["source_conflict"] = True
             result["no_entry_reasons"] = ["ราคา BTCUSD จาก feed โบรกเกอร์เบี่ยงเบนจาก Binance Spot เกินเกณฑ์ 0.75%"]
     if news_block:
         result["side"] = None
+        result["preview_side"] = None
+        result["preview_reason"] = None
         result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
         result["news_blocked"] = True
         result["no_entry_reasons"] = ["อยู่ในช่วงหลีกเลี่ยงข่าว USD ความสำคัญสูง"]
@@ -314,7 +364,7 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
         "🛡️ MARKET GUARD — รอบตรวจตลาด",
         f"เวลา: {local:%d/%m/%Y %H:%M} (เวลาไทย)",
         "สินทรัพย์: XAUUSD, BTCUSD | ตรวจ 3 รอบ/วัน",
-        "กรอบ: 4H ทิศทางใหญ่ | 1H กรอบหลัก + ICT Liquidity Sweep / Displacement / FVG",
+        "กรอบ: 4H ทิศทางใหญ่ | H1 ตรวจ ICT จากแท่งปิดทุกชั่วโมง | M15 หาและยืนยันจุดเข้า",
         "ราคา XAUUSD/BTCUSD อ้างอิง Biquote; BTC มีตัวเทียบ BTCUSDT Spot จาก Binance",
         "ราคาอาจต่างจาก Wisdom MT5 CFD และไม่ใช่ราคา execution ของบัญชีคุณ",
         ""
@@ -332,13 +382,14 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
         lines += ["🔔 แจ้งเตือนแผนที่กำลังติดตาม:"] + alerts + [""]
     for r in results:
         lines += [
-            f"📊 {r['symbol']} | 4H: {r['trend']} | 1H: {r['setup']}",
-            f"ราคา: {fmt(r['price'])} | RSI 1H: {r['rsi']:.1f} | Spread: {fmt(r['spread'])}",
+            f"📊 {r['symbol']} | 4H: {r['trend']} | H1: {r['setup']} | Entry: M15",
+            f"ราคา: {fmt(r['price'])} | RSI M15: {r['rsi']:.1f} | Spread: {fmt(r['spread'])}",
+            f"แท่ง H1 ปิดล่าสุด: {r.get('closed_bar_time') or '-'} | แท่ง M15 ปิดล่าสุด: {r.get('entry_bar_time') or '-'}",
             f"Feed: {r['source']} | อายุราคา: {r.get('quote_age_seconds', 0):.0f} วินาที"
         ]
         ict = r.get("ict", {})
         if ict:
-            lines.append("ICT H1: "
+            lines.append("ICT H1 (แท่งปิด): "
                 + ("ผ่าน" if ict.get("sweep") else "ไม่ผ่าน") + " Liquidity Sweep | "
                 + ("ผ่าน" if ict.get("displacement") else "ไม่ผ่าน") + " Displacement | "
                 + ("ผ่าน" if ict.get("fvg") else "ไม่ผ่าน") + " FVG")
@@ -355,14 +406,18 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
             lines.append("⛔ ใกล้ข่าว USD สำคัญ — งดสร้างแผนใหม่ในรอบนี้")
         if r["side"]:
             lines += [
-                "🟢 CONFIRMED — แท่ง 1H ปิดแล้วและผ่านเงื่อนไข ICT ครบ",
+                "🟢 CONFIRMED — H1 ผ่านตัวกรอง ICT และแท่ง M15 ปิดยืนยันจุดเข้าแล้ว",
                 f"แผนใหม่ที่ต้องเฝ้าดู: {r['side']}",
                 f"Entry: {fmt(r['entry'])} | SL: {fmt(r['sl'])}",
                 f"TP1: {fmt(r['tp1'])} | TP2: {fmt(r['tp2'])}",
                 "สถานะเริ่มต้น: PENDING — ยังไม่ถือว่าเข้าออเดอร์"
             ]
+        elif r.get("preview_side"):
+            lines.append(f"🟡 WAIT FOR CLOSE — มีจุดเข้า {r['preview_side']} ระหว่างแท่ง M15 แต่แท่งยังไม่ปิด")
+            lines.append(f"เหตุผล: {r.get('preview_reason')}")
+            lines.append("ให้รอแท่ง M15 ปิดก่อน จึงจะยืนยันจุดเข้าได้")
         else:
-            lines.append("🔴 REJECTED / WAIT — แท่งที่ปิดล่าสุดยังไม่ผ่านเงื่อนไข")
+            lines.append("🔴 REJECTED / WAIT — เงื่อนไข H1 หรือจุดเข้า M15 ยังไม่ครบ")
             for reason in r.get("no_entry_reasons", []):
                 lines.append(f"เหตุผล: {reason}")
         lines.append("")
@@ -481,6 +536,8 @@ def main():
                     result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
                     result["source_conflict"] = True
                     result["crosscheck_unavailable"] = True
+                    result["preview_side"] = None
+                    result["preview_reason"] = None
                 else:
                     divergence = abs(result["price"] - btc_reference["price"]) / btc_reference["price"] * 100
                     result["binance_spot"] = btc_reference["price"]
@@ -489,19 +546,26 @@ def main():
                         result["side"] = None
                         result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
                         result["source_conflict"] = True
+                        result["preview_side"] = None
+                        result["preview_reason"] = None
 
             if news_block:
                 result["side"] = None
                 result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
                 result["news_blocked"] = True
+                result["preview_side"] = None
+                result["preview_reason"] = None
 
             results.append(result)
-            signal_status = "CONFIRMED" if result.get("side") else "REJECTED"
+            signal_status = "CONFIRMED" if result.get("side") else ("WAIT_FOR_CLOSE" if result.get("preview_side") else "REJECTED")
             state.setdefault("signal_log", []).append({
                 "time": now.isoformat(), "symbol": symbol, "status": signal_status,
+                "side": result.get("side") or result.get("preview_side"),
                 "price": result.get("price"), "closed_bar_time": result.get("closed_bar_time"),
+                "entry_bar_time": result.get("entry_bar_time"),
                 "forming_bar_time": result.get("forming_bar_time"),
                 "reasons": result.get("no_entry_reasons", []),
+                "preview_reason": result.get("preview_reason"),
             })
             state["signal_log"] = state["signal_log"][-10000:]
             existing = state["plans"].get(symbol)
