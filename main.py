@@ -237,7 +237,7 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
         reasons.append("ไม่ผ่านการคำนวณความเสี่ยงหรือ Stop Loss")
 
     result = {
-        "symbol": symbol, "trend": trend, "setup": setup, "price": q["_mid"],
+        "symbol": symbol, "trend": trend, "setup": setup, "price": q["_mid"], "spread": q["_ask"] - q["_bid"],
         "no_entry_reasons": reasons, "ict": ict, "rsi": momentum, "side": side,
         "preview_side": preview_side, "preview_reason": preview_reason,
         "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
