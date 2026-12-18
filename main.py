@@ -194,7 +194,7 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
         if candidate == "SELL" and not (32 <= momentum <= 52): reasons.append(f"RSI 1H {momentum:.1f} อยู่นอกช่วง SELL 32–52")
     if side is None and not reasons: reasons.append("ไม่ผ่านการคำนวณความเสี่ยงหรือ Stop Loss")
     result = {
-        "symbol":symbol, "trend":trend, "setup":setup, "price":q["_mid"],
+        "symbol":symbol, "trend":trend, "setup":setup, "price":q["_mid"], "spread":q["_ask"]-q["_bid"],
         "no_entry_reasons":reasons, "ict":ict, "rsi":momentum, "side":side,
         "entry":entry, "sl":sl, "tp1":tp1, "tp2":tp2,
         "quote_time":q.get("timestamp"), "source":q.get("source","unknown"),
