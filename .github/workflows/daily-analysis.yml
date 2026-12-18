@@ -1,10 +1,8 @@
 name: Market Guard 3x Daily Monitor
-# Manual validation trigger on 2026-12-18; schedule remains unchanged.
+# Every 15 minutes, one minute before each 15m candle close (Bangkok time).
 on:
   schedule:
-    - cron: "37 2 * * *" # 09:37 Asia/Bangkok
-    - cron: "0 6 * * *"  # 13:00 Asia/Bangkok
-    - cron: "0 10 * * *" # 17:00 Asia/Bangkok
+    - cron: "7,22,37,52 * * * *" # 14,29,44,59 Asia/Bangkok
   workflow_dispatch:
   push:
     paths:
@@ -12,6 +10,9 @@ on:
       - ".github/workflows/daily-analysis.yml"
 permissions:
   contents: write
+concurrency:
+  group: market-guard-monitor
+  cancel-in-progress: false
 jobs:
   monitor:
     runs-on: ubuntu-latest
