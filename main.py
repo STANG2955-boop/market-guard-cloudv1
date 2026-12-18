@@ -48,13 +48,14 @@ def quote(symbol):
     q["_mid"] = (bid + ask) / 2
     return q
 
-def candles(symbol, interval, limit=160):
+def candles(symbol, interval, limit=160, include_open=False):
     query = urllib.parse.urlencode({"interval": interval, "limit": limit})
     payload = get_json(f"{BASE}/{symbol}/ohlc?{query}")
-    bars = [b for b in payload.get("bars", []) if not b.get("isOpen", False)]
-    if len(bars) < 60:
-        raise DataError(f"{symbol} {interval}: แท่งเทียนปิดไม่พอ ({len(bars)})")
-    return bars
+    all_bars = payload.get("bars", [])
+    closed = [b for b in all_bars if not b.get("isOpen", False)]
+    if len(closed) < 60:
+        raise DataError(f"{symbol} {interval}: แท่งเทียนปิดไม่พอ ({len(closed)})")
+    return all_bars if include_open else closed
 
 def ema(values, period):
     alpha = 2 / (period + 1)
@@ -130,7 +131,10 @@ def trend_of(bars):
 def analyze(symbol, q, btc_reference=None, news_block=None):
     trend_bars = candles(symbol, "4h")
     setup_bars = candles(symbol, "1h")
-    entry_bars = candles(symbol, "15m")
+    entry_all_bars = candles(symbol, "15m", include_open=True)
+    entry_bars = [b for b in entry_all_bars if not b.get("isOpen", False)]
+    forming_bars = [b for b in entry_all_bars if b.get("isOpen", False)]
+    forming = forming_bars[-1] if forming_bars else None
     micro_bars = candles(symbol, "5m")
     trend, setup, micro_trend = trend_of(trend_bars), trend_of(setup_bars), trend_of(micro_bars)
     closes = [float(b["close"]) for b in entry_bars]
@@ -158,6 +162,19 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
             side = None
 
     no_entry_reasons = []
+    preview_side = None
+    preview_reason = None
+    if side is None and forming is not None and trend == setup and trend in ("BUY", "SELL"):
+        live_high, live_low = float(forming["high"]), float(forming["low"])
+        live_close = float(forming["close"])
+        live_closes = closes + [live_close]
+        live_rsi = rsi(live_closes)
+        if trend == "BUY" and live_high > float(last["high"]) and 48 <= live_rsi <= 68:
+            preview_side = "BUY"
+            preview_reason = f"แท่ง 15M ที่กำลังก่อตัวทะลุ High เดิมแล้ว แต่ยังไม่ปิดยืนยัน (RSI ระหว่างแท่ง {live_rsi:.1f})"
+        elif trend == "SELL" and live_low < float(last["low"]) and 32 <= live_rsi <= 52:
+            preview_side = "SELL"
+            preview_reason = f"แท่ง 15M ที่กำลังก่อตัวหลุด Low เดิมแล้ว แต่ยังไม่ปิดยืนยัน (RSI ระหว่างแท่ง {live_rsi:.1f})"
     if side is None:
         if trend != setup:
             no_entry_reasons.append(f"แนวโน้ม 4H ({trend}) และ 1H ({setup}) ไม่ไปทางเดียวกัน")
@@ -176,6 +193,10 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
     result = {
         "symbol": symbol, "trend": trend, "setup": setup, "m5_trend": micro_trend, "price": q["_mid"],
         "no_entry_reasons": no_entry_reasons,
+        "preview_side": preview_side,
+        "preview_reason": preview_reason,
+        "forming_bar_time": (forming.get("time") or forming.get("timestamp") or forming.get("openTime")) if forming else None,
+        "closed_bar_time": last.get("time") or last.get("timestamp") or last.get("openTime"),
         "spread": q["_ask"] - q["_bid"], "rsi": momentum, "side": side,
         "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
         "quote_time": q.get("timestamp"), "source": q.get("source", "unknown"),
@@ -202,10 +223,11 @@ def load_state():
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             state = json.load(f)
     except FileNotFoundError:
-        state = {"plans": {}, "daily_counts": {}, "trade_history": [], "last_run": None}
+        state = {"plans": {}, "daily_counts": {}, "trade_history": [], "signal_log": [], "last_run": None}
     state.setdefault("plans", {})
     state.setdefault("daily_counts", {})
     state.setdefault("trade_history", [])
+    state.setdefault("signal_log", [])
     return state
 
 def save_state(state):
@@ -326,13 +348,18 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
             lines.append("⛔ ใกล้ข่าว USD สำคัญ — งดสร้างแผนใหม่ในรอบนี้")
         if r["side"]:
             lines += [
+                "🟢 CONFIRMED — แท่ง 15M ปิดแล้วและผ่านเงื่อนไขครบ",
                 f"แผนใหม่ที่ต้องเฝ้าดู: {r['side']}",
                 f"Entry: {fmt(r['entry'])} | SL: {fmt(r['sl'])}",
                 f"TP1: {fmt(r['tp1'])} | TP2: {fmt(r['tp2'])}",
                 "สถานะเริ่มต้น: PENDING — ยังไม่ถือว่าเข้าออเดอร์"
             ]
+        elif r.get("preview_side"):
+            lines.append(f"🟡 WAIT FOR CLOSE — มีสัญญาณ {r['preview_side']} ระหว่างแท่ง แต่ห้ามเข้าเพราะยังไม่ปิด")
+            lines.append(f"เหตุผล: {r.get('preview_reason')}")
+            lines.append("ให้รอรอบตรวจถัดไปเพื่อยืนยันจากแท่ง 15M ที่ปิดสมบูรณ์")
         else:
-            lines.append("แนวทาง: WAIT — ยังไม่เข้าเงื่อนไข")
+            lines.append("🔴 REJECTED / WAIT — แท่งที่ปิดล่าสุดยังไม่ผ่านเงื่อนไข")
             for reason in r.get("no_entry_reasons", []):
                 lines.append(f"เหตุผล: {reason}")
         lines.append("")
@@ -466,6 +493,16 @@ def main():
                 result["news_blocked"] = True
 
             results.append(result)
+            signal_status = "CONFIRMED" if result.get("side") else ("WAIT_FOR_CLOSE" if result.get("preview_side") else "REJECTED")
+            state.setdefault("signal_log", []).append({
+                "time": now.isoformat(), "symbol": symbol, "status": signal_status,
+                "side": result.get("side") or result.get("preview_side"),
+                "price": result.get("price"), "closed_bar_time": result.get("closed_bar_time"),
+                "forming_bar_time": result.get("forming_bar_time"),
+                "reasons": result.get("no_entry_reasons", []),
+                "preview_reason": result.get("preview_reason")
+            })
+            state["signal_log"] = state["signal_log"][-10000:]
             existing = state["plans"].get(symbol)
             live = existing and existing["status"] in ("PENDING", "ACTIVE", "TP1_HIT")
             if result["side"] and not live and state["daily_counts"].get(local_day, 0) < MAX_NEW_PLANS_PER_DAY:
