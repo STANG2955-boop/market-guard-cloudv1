@@ -10,15 +10,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 END = datetime.now(timezone.utc).replace(second=0, microsecond=0)
-START = END - timedelta(days=18)  # Keep M15 request below the 2,000-row preview cap.
+START = END - timedelta(days=2)  # Rolling feed history is bounded by provider limit.
 OUT = Path("backtest-results")
 OUT.mkdir(exist_ok=True)
 USER_AGENT = "MarketGuard-Research/1.0"
 SYMBOLS = ("XAUUSD", "BTCUSD")
 TIMEFRAMES = {"M15": 900, "H1": 3600, "H4": 14400}
-# Costs: Binance spot taker proxy 10 bps per side; XAU spread uses provider
-# Spread field when available. No invented commission/slippage for gold.
-BTC_FEE_PER_SIDE = 0.001
+# Historical executable spread, commission and slippage are not provided by OHLC feed.
 
 def get_json(url):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -43,38 +41,21 @@ def normalize(row):
     return {"t": parse_dt(row[0]), "o": float(row[1]), "h": float(row[2]),
             "l": float(row[3]), "c": float(row[4]), "spread": 0.0}
 
-def fetch_xau(tf):
-    params = urllib.parse.urlencode({"symbol":"XAUUSD","tf":tf,
-        "from":START.date().isoformat(),"to":END.date().isoformat(),"format":"json"})
-    payload = get_json("https://www.algospecial.com/api/ohlc.php?"+params)
-    rows = payload if isinstance(payload, list) else payload.get("data", [])
-    if isinstance(rows, dict):
-        rows = rows.get("bars", rows.get("candles", rows.get("rows", [])))
-    if not isinstance(rows, list):
-        raise ValueError(f"unexpected XAU payload schema: {list(payload) if isinstance(payload,dict) else type(payload).__name__}")
-    print(f"XAU {tf}: provider returned {len(rows)} rows")
-    bars = [normalize(x) for x in rows]
-    return sorted({b["t"]:b for b in bars}.values(), key=lambda x:x["t"])
-
-def fetch_btc(tf):
+def fetch_biquote(symbol, tf):
+    # Same feed and endpoint family as production Market Guard.
     interval = {"M15":"15m","H1":"1h","H4":"4h"}[tf]
-    start_ms = int(START.timestamp()*1000)
-    end_ms = int(END.timestamp()*1000)
-    rows, cursor = [], start_ms
-    while cursor < end_ms:
-        url = "https://data-api.binance.vision/api/v3/klines?"+urllib.parse.urlencode(
-            {"symbol":"BTCUSDT","interval":interval,"startTime":cursor,"endTime":end_ms,"limit":1000})
-        batch = get_json(url)
-        if not batch: break
-        rows.extend(batch)
-        nxt = int(batch[-1][0]) + TIMEFRAMES[tf]*1000
-        if nxt <= cursor: break
-        cursor = nxt
-        if len(batch) < 1000: break
-        time.sleep(0.15)
-    bars = [normalize(x) for x in rows]
-    # Drop the currently forming candle.
-    return [b for b in bars if b["t"] + timedelta(seconds=TIMEFRAMES[tf]) <= END]
+    query = urllib.parse.urlencode({"interval":interval,"limit":160})
+    payload = get_json(f"https://biquote.io/api/{symbol}/ohlc?{query}")
+    rows = payload.get("bars", []) if isinstance(payload,dict) else []
+    bars = [normalize(x) for x in rows if not x.get("isOpen", False)]
+    bars.sort(key=lambda x:x["t"])
+    if len(bars) < 60:
+        raise ValueError(f"{symbol} {tf}: provider returned only {len(bars)} closed bars")
+    age = (datetime.now(timezone.utc)-bars[-1]["t"]).total_seconds()
+    if age < -300 or age > 2*TIMEFRAMES[tf]+300:
+        raise ValueError(f"{symbol} {tf}: stale latest closed candle ({age:.0f}s)")
+    print(f"{symbol} {tf}: {len(bars)} closed bars, latest={bars[-1]['t'].isoformat()}")
+    return bars
 
 def ema(values, n):
     if len(values) < n: return None
@@ -181,7 +162,7 @@ def backtest(symbol, data):
         # Fee estimate only for BTC spot; XAU spread data may be present but is not
         # reliably normalized across providers, so report gross and flag costs.
         gross=outcome
-        fee_R=(2*BTC_FEE_PER_SIDE*entry/risk) if symbol=="BTCUSD" else 0.0
+        fee_R=0.0
         net=gross-fee_R
         trades.append({"time":signal_bar["t"].isoformat(),"side":side,"entry":round(entry,5),
                        "sl":round(sl,5),"tp1":round(tp1,5),"tp2":round(tp2,5),
@@ -190,7 +171,7 @@ def backtest(symbol, data):
         last_exit=exit_idx
     return {"symbol":symbol,"period_start":START.isoformat(),"period_end":END.isoformat(),
             "data":{"M15":len(m15),"H1":len(h1),"H4":len(h4)},
-            "cost_model":"BTC: 0.10% per side proxy; XAU: gross only, spread/commission unavailable or unverified",
+            "cost_model":"Gross R only; historical executable spread, commission and slippage unavailable",
             "performance":metrics(trades),"trades":trades}
 
 def main():
@@ -200,12 +181,12 @@ def main():
         try:
             data={tf:fetch(tf) for tf in TIMEFRAMES}
             report=backtest(sym,data)
-            report["data_source"]="AlgoSpecial free OHLC preview (XAUUSD)" if sym=="XAUUSD" else "Binance public BTCUSDT spot klines"
+            report["data_source"]="Biquote OHLC feed — same source family as production Market Guard"
             reports.append(report)
         except Exception as e:
             reports.append({"symbol":sym,"error":f"{type(e).__name__}: {e}","performance":metrics([])})
     result={"generated_at":datetime.now(timezone.utc).isoformat(),"method":"4H EMA20/50 bias + closed H1 EMA20/50 and sweep/displacement/FVG + closed M15 previous-bar breakout + RSI; next-M15-open execution; SL/TP baseline",
-            "warning":"Research-only proxy. Not Wisdom MT5 execution. XAU provider timestamps are broker-server time with timezone not verified. No spread/commission/slippage verified for XAU. BTC fee is a proxy. Short sample is not evidence of predictive edge.",
+            "warning":"Research-only. Same Biquote OHLC feed family as production, but OHLC does not prove Wisdom MT5 executable fills. Historical spread, commission and slippage are unavailable. Short rolling sample is not evidence of predictive edge.",
             "results":reports}
     (OUT/"summary.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
     with (OUT/"summary.csv").open("w",newline="",encoding="utf-8") as f:
