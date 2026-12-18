@@ -68,13 +68,17 @@ def candles(symbol, interval, limit=160, include_open=False):
     query = urllib.parse.urlencode({"interval": interval, "limit": limit})
     payload = get_json(f"{BASE}/{symbol}/ohlc?{query}")
     all_bars = payload.get("bars", [])
+    interval_seconds = {"4h": 4 * 3600, "1h": 3600, "15m": 15 * 60}.get(interval)
+    if interval_seconds is None:
+        raise DataError(f"{symbol} {interval}: ไม่รองรับช่วงเวลา")
+
+    # Provider may return newest-first. Normalize chronological order before
+    # every indicator and freshness check; otherwise [-1] can select the oldest bar.
+    all_bars = sorted(all_bars, key=lambda bar: candle_timestamp(bar, symbol, interval))
     closed = [b for b in all_bars if not b.get("isOpen", False)]
     if len(closed) < 60:
         raise DataError(f"{symbol} {interval}: แท่งเทียนปิดไม่พอ ({len(closed)})")
 
-    interval_seconds = {"4h": 4 * 3600, "1h": 3600, "15m": 15 * 60}.get(interval)
-    if interval_seconds is None:
-        raise DataError(f"{symbol} {interval}: ไม่รองรับช่วงเวลา")
     last_closed_time = candle_timestamp(closed[-1], symbol, interval)
     age = (now_utc() - last_closed_time).total_seconds()
     max_age = 2 * interval_seconds + 5 * 60
