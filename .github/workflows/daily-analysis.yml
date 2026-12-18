@@ -1,13 +1,13 @@
 name: Market Guard M15 Entry + H1 ICT Monitor
 run-name: Market Guard scheduled analysis (${{ github.event_name }})
 
-# Bangkok time (UTC+7): 09:37, 13:00 and 17:00 every day.
-# GitHub Actions cron is UTC. Keep these three slots exact.
+# Bangkok time (UTC+7): weekdays only, Monday-Friday.
+# GitHub Actions cron is UTC. Keep all three slots in this single workflow.
 on:
   schedule:
-    - cron: "37 2 * * *" # 09:37 Asia/Bangkok
-    - cron: "0 6 * * *"  # 13:00 Asia/Bangkok
-    - cron: "0 10 * * *" # 17:00 Asia/Bangkok
+    - cron: "37 2 * * 1-5" # 09:37 Asia/Bangkok, Monday-Friday
+    - cron: "0 6 * * 1-5"  # 13:00 Asia/Bangkok, Monday-Friday
+    - cron: "0 10 * * 1-5" # 17:00 Asia/Bangkok, Monday-Friday
   workflow_dispatch:
   push:
     paths:
@@ -35,7 +35,7 @@ jobs:
           echo "Event: $GITHUB_EVENT_NAME"
           echo "Scheduled UTC: ${{ github.event.schedule || 'manual/push' }}"
           echo "Runner UTC: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-          echo "Expected Bangkok slots: 09:37, 13:00, 17:00"
+          echo "Expected Bangkok slots on weekdays: 09:37, 13:00, 17:00"
       - name: Check Python syntax
         run: python -m py_compile main.py
       - name: Run Market Guard analysis and send Discord report
@@ -72,8 +72,8 @@ jobs:
           import json, os, urllib.request
           payload = {
               "content": (
-                  "🚨 MARKET GUARD — Workflow ทำงานไม่สำเร็จ\n"
-                  f"Event: {os.environ.get('EVENT_NAME')}\n"
+                  "🚨 MARKET GUARD — Workflow ทำงานไม่สำเร็จ\\n"
+                  f"Event: {os.environ.get('EVENT_NAME')}\\n"
                   f"ตรวจสอบรายละเอียด: {os.environ.get('WORKFLOW_URL')}"
               ),
               "allowed_mentions": {"parse": []}
