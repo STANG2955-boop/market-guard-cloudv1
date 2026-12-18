@@ -11,7 +11,7 @@ SYMBOLS = ["XAUUSD", "BTCUSD"]
 BANGKOK = ZoneInfo("Asia/Bangkok")
 STATE_FILE = "state/active_plans.json"
 MAX_QUOTE_AGE_SECONDS = 60
-BINANCE_REFERENCE_URL = "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT"
+BINANCE_REFERENCE_URL = "https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT"
 BTC_SOURCE_DIVERGENCE_LIMIT_PCT = 0.75
 MAX_NEW_PLANS_PER_DAY = 3
 RISK_PERCENT = 1.0
