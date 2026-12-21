@@ -2,7 +2,7 @@
   "plans": {},
   "daily_counts": {},
   "trade_history": [],
-  "last_run": "2026-12-21T09:33:53.267321+00:00",
+  "last_run": "2026-12-21T13:46:03.463770+00:00",
   "signal_log": [
     {
       "time": "2026-12-18T04:30:18.762572+00:00",
@@ -318,6 +318,39 @@
       "forming_bar_time": "2026-12-21T09:30:00Z",
       "reasons": [
         "ICT H1 Liquidity Sweep: ไม่พบการกวาด liquidity และปิดกลับในช่วง 5 แท่ง H1 ล่าสุด",
+        "ICT H1 FVG: ไม่พบช่องว่าง 3 แท่งตามทิศทางในแท่ง H1 ล่าสุด",
+        "M15: แท่ง 15M ที่ปิดล่าสุดยังไม่ทะลุ High/Low ของแท่งก่อนหน้าตามทิศทาง"
+      ],
+      "preview_reason": null
+    },
+    {
+      "time": "2026-12-21T13:46:03.463770+00:00",
+      "symbol": "XAUUSD",
+      "status": "REJECTED",
+      "side": null,
+      "price": 3628.5249999999996,
+      "closed_bar_time": "2026-12-21T12:00:00Z",
+      "entry_bar_time": "2026-12-21T13:30:00Z",
+      "forming_bar_time": "2026-12-21T13:45:00Z",
+      "reasons": [
+        "ICT H1 Liquidity Sweep: ไม่พบการกวาด liquidity และปิดกลับในช่วง 5 แท่ง H1 ล่าสุด",
+        "ICT H1 Displacement: แท่ง H1 ล่าสุดไม่มี body ตามทิศทาง >= 1.2 เท่าค่าเฉลี่ย 10 แท่งก่อนหน้า",
+        "ICT H1 FVG: ไม่พบช่องว่าง 3 แท่งตามทิศทางในแท่ง H1 ล่าสุด"
+      ],
+      "preview_reason": null
+    },
+    {
+      "time": "2026-12-21T13:46:03.463770+00:00",
+      "symbol": "BTCUSD",
+      "status": "REJECTED",
+      "side": null,
+      "price": 45009.94,
+      "closed_bar_time": "2026-12-21T12:00:00Z",
+      "entry_bar_time": "2026-12-21T13:30:00Z",
+      "forming_bar_time": "2026-12-21T13:45:00Z",
+      "reasons": [
+        "ICT H1 Liquidity Sweep: ไม่พบการกวาด liquidity และปิดกลับในช่วง 5 แท่ง H1 ล่าสุด",
+        "ICT H1 Displacement: แท่ง H1 ล่าสุดไม่มี body ตามทิศทาง >= 1.2 เท่าค่าเฉลี่ย 10 แท่งก่อนหน้า",
         "ICT H1 FVG: ไม่พบช่องว่าง 3 แท่งตามทิศทางในแท่ง H1 ล่าสุด",
         "M15: แท่ง 15M ที่ปิดล่าสุดยังไม่ทะลุ High/Low ของแท่งก่อนหน้าตามทิศทาง"
       ],
