@@ -39,6 +39,6 @@ The library is a research/playbook layer. New strategy families are NOT active p
 - 1% is a risk ceiling, not a calculated lot size. Verify account equity, contract size and tick value for Wisdom MT5 before any manual order.
 - Candle and quote freshness checks are mandatory; stale/invalid data means NO ENTRY.
 - BTC new plans require an independent Binance spot cross-check; unavailable or divergent source means NO ENTRY.
-- High-impact USD news blocks new plans.
+- High-impact USD news keeps the original event-time window: an exact-time event is blocked when its time falls between now minus 15 minutes and now plus 30 minutes (30 minutes before through 15 minutes after the event). If the calendar cannot be verified, new/pending entries are paused; active plans continue SL/TP monitoring.
 - Alerts do not confirm that a broker order was opened or closed and are not broker-side stop-loss protection.
 - No backtest has established a reliable win rate for this exact strategy. Historical results do not guarantee future performance.
