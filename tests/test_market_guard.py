@@ -12,7 +12,8 @@ class EntryTimingTests(unittest.TestCase):
     def test_m5_requires_closed_break_of_previous_three_bars(self):
         bars = [candle(100.0, 101.0, 99.0, 100.2) for _ in range(12)]
         bars[-1] = candle(100.5, 102.2, 100.4, 102.0)
-        self.assertTrue(main.m5_micro_confirmation(bars, "BUY"))
+        self.assertTrue(main.m5_micro_confirmation(bars, "BUY", setup_level=101.5))
+        self.assertFalse(main.m5_micro_confirmation(bars, "BUY", setup_level=102.1))
 
         bars[-1] = candle(100.5, 101.1, 100.2, 100.9)
         self.assertFalse(main.m5_micro_confirmation(bars, "BUY"))
