@@ -12,11 +12,13 @@ Python-based XAUUSD/BTCUSD analysis and Discord alerts. No broker orders are sen
 
 Treat the Webhook URL like a password. Never paste it into chat or commit it to code. If exposed, rotate it in Discord and update the GitHub secret.
 
-## Schedule
-- One primary workflow, Monday-Friday at 09:37, 13:00 and 17:00 Asia/Bangkok (UTC+7).
-- Push events run syntax and unit tests only; they do not send out-of-hours market reports.
-- Manual workflow dispatch remains available for an intentional report/test.
-- GitHub Actions scheduled runs are best-effort and may be delayed; they are not a guaranteed real-time execution service.
+## Schedule and notification behavior
+- One primary workflow checks charts approximately every 5 minutes, Monday-Friday from 09:00 to 17:55 Asia/Bangkok (UTC+7).
+- The 09:37 ICT check remains an explicit schedule; 13:00 and 17:00 are included in the five-minute cycle.
+- Discord receives only newly confirmed entry setups and plan-state events (Entry observed, TP1, TP2, SL, expiry). WAIT/REJECTED scans do not generate routine messages.
+- A notification record is written to `state/active_plans.json` only after Discord accepts the message. It stores the event key, sent time, delivery response and signal details to reduce duplicate alerts and preserve an audit trail.
+- Push events run syntax and unit tests only; they do not send market reports. Manual workflow dispatch remains available.
+- GitHub Actions cron is best-effort and may be delayed or skipped. Five-minute checks are not a guaranteed real-time or broker-side monitor.
 
 ## Strategy baseline
 - Markets: XAUUSD and BTCUSD; no broker order placement.
