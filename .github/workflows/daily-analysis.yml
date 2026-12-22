@@ -2,7 +2,7 @@ name: Market Guard M15 Entry + H1 ICT Monitor
 run-name: Market Guard scheduled analysis (${{ github.event_name }})
 
 # Bangkok time (UTC+7): weekdays only, Monday-Friday.
-# GitHub Actions cron is UTC. Keep all three slots in this single workflow.
+# GitHub Actions cron is UTC. Keep all three primary slots in this single workflow.
 on:
   schedule:
     - cron: "37 2 * * 1-5" # 09:37 Asia/Bangkok, Monday-Friday
@@ -15,16 +15,34 @@ on:
       - ".github/workflows/daily-analysis.yml"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: market-guard-monitor
   cancel-in-progress: false
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check Python syntax
+        run: python -m py_compile main.py
+      - name: Run Market Guard unit tests
+        run: python -m unittest discover -s tests -v
+
   monitor:
+    # Pushes run validation only, so code updates do not send out-of-hours market reports.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,13 +51,9 @@ jobs:
       - name: Verify schedule and runtime context
         run: |
           echo "Event: $GITHUB_EVENT_NAME"
-          echo "Scheduled UTC: ${{ github.event.schedule || 'manual/push' }}"
+          echo "Scheduled UTC: ${{ github.event.schedule || 'manual dispatch' }}"
           echo "Runner UTC: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-          echo "Expected Bangkok slots on weekdays: 09:37, 13:00, 17:00"
-      - name: Check Python syntax
-        run: python -m py_compile main.py
-      - name: Run Market Guard unit tests
-        run: python -m unittest discover -s tests -v
+          echo "Expected Bangkok weekday slots: 09:37, 13:00, 17:00"
       - name: Run Market Guard analysis and send Discord report
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
@@ -51,8 +65,7 @@ jobs:
           git add state/active_plans.json
           if ! git diff --cached --quiet; then
             git commit -m "Update Market Guard state and trade statistics"
-            # Rebase onto the latest default branch to avoid fetch-first failures
-            # when a workflow run overlaps with a configuration commit.
+            # Rebase onto the latest default branch to avoid fetch-first failures.
             git pull --rebase origin main
             git push
           else
@@ -74,8 +87,8 @@ jobs:
           import json, os, urllib.request
           payload = {
               "content": (
-                  "🚨 MARKET GUARD — Workflow ทำงานไม่สำเร็จ\n"
-                  f"Event: {os.environ.get('EVENT_NAME')}\n"
+                  "🚨 MARKET GUARD — Workflow ทำงานไม่สำเร็จ\\n"
+                  f"Event: {os.environ.get('EVENT_NAME')}\\n"
                   f"ตรวจสอบรายละเอียด: {os.environ.get('WORKFLOW_URL')}"
               ),
               "allowed_mentions": {"parse": []}
