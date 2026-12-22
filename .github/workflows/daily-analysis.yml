@@ -1,19 +1,14 @@
 name: Market Guard Background Entry Monitor
-run-name: Market Guard background scan (${{ github.event_name }})
+run-name: Market Guard scheduled scan (${{ github.event_name }})
 
 # Bangkok time (UTC+7), weekdays only.
-# Every 5 minutes from 09:00 through 17:55 ICT. The 09:37 anchor remains explicit;
-# 13:00 and 17:00 are naturally included in the five-minute scan schedule.
+# Every 5 minutes from 09:00 through 17:55 ICT; 09:37 remains an explicit extra scan.
+# 13:00 and 17:00 ICT are included in the five-minute schedule.
 on:
   schedule:
-    - cron: "*/5 2-10 * * 1-5" # 09:00-17:55 Asia/Bangkok, Monday-Friday
-    - cron: "37 2 * * 1-5"    # 09:37 Asia/Bangkok, Monday-Friday
+    - cron: "*/5 2-10 * * 1-5"
+    - cron: "37 2 * * 1-5"
   workflow_dispatch:
-  push:
-    paths:
-      - "main.py"
-      - "tests/**"
-      - ".github/workflows/daily-analysis.yml"
 
 permissions:
   contents: read
@@ -24,6 +19,7 @@ concurrency:
 
 jobs:
   validate:
+    name: Validate code before monitoring
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -37,8 +33,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
   monitor:
-    # Pushes run validation only, so code updates do not send out-of-hours market reports.
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Scan market and send confirmed events
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -54,7 +49,7 @@ jobs:
           echo "Event: $GITHUB_EVENT_NAME"
           echo "Scheduled UTC: ${{ github.event.schedule || 'manual dispatch' }}"
           echo "Runner UTC: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-          echo "Expected Bangkok weekday monitoring: every 5 minutes, 09:00-17:55; anchors 09:37, 13:00, 17:00"
+          echo "Expected Bangkok weekday monitoring: every 5 minutes, 09:00-17:55; extra scan 09:37; anchors 13:00 and 17:00"
       - name: Run background chart scan and send only new confirmed events
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
@@ -66,7 +61,6 @@ jobs:
           git add state/active_plans.json
           if ! git diff --cached --quiet; then
             git commit -m "Update Market Guard state and trade statistics"
-            # Rebase onto the latest default branch to avoid fetch-first failures.
             git pull --rebase origin main
             git push
           else
