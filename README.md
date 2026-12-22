@@ -13,19 +13,20 @@ Python-based XAUUSD/BTCUSD analysis and Discord alerts. No broker orders are sen
 Treat the Webhook URL like a password. Never paste it into chat or commit it to code. If exposed, rotate it in Discord and update the GitHub secret.
 
 ## Schedule
-- Hourly scheduled monitoring at minute 00 UTC (minute 00 in Thailand, Asia/Bangkok).
-- GitHub Actions scheduled runs can be delayed during periods of high load; the schedule is not a guaranteed real-time execution service.
-- Manual workflow dispatch is also available.
+- One primary workflow, Monday-Friday at 09:37, 13:00 and 17:00 Asia/Bangkok (UTC+7).
+- Push events run syntax and unit tests only; they do not send out-of-hours market reports.
+- Manual workflow dispatch remains available for an intentional report/test.
+- GitHub Actions scheduled runs are best-effort and may be delayed; they are not a guaranteed real-time execution service.
 
 ## Strategy baseline
-- Markets: XAUUSD and BTCUSD.
-- 4H = directional bias.
-- H1 = closed-candle trend alignment and ICT-inspired setup filter.
-- M15 = entry search and confirmation. H1 is not the entry timeframe.
-- H1 closed-candle filter: liquidity sweep/reclaim in recent closed H1 bars, directional displacement (latest H1 body >= 1.2x prior 10-bar average body), and a three-candle FVG on the latest closed H1 candle.
-- M15 entry: previous closed-candle high/low break, RSI M15 confirmation; a forming M15 candle is preview only until it closes.
-- SL/TP volatility calculations use M15 ATR/candle structure. TP1 1.5R and TP2 2.2R in the current baseline.
-- Maximum three new plans per Bangkok calendar day; planned risk ceiling 1% per plan.
+- Markets: XAUUSD and BTCUSD; no broker order placement.
+- H4 = directional bias; H1 = closed-candle trend alignment and ICT-inspired sweep/reclaim, displacement and FVG checks.
+- M15 = closed-candle Breakout-Retest or EMA20 Pullback setup; forming candles remain preview-only.
+- M5 = final close-confirmation: break of the previous three M5 bars, aligned with the M15 setup level and closing at/after the M15 confirmation.
+- Entry quality gates: spread <= 0.12 M15 ATR; current quote must not be more than 0.50 M15 ATR from the M15 confirmation close; SL distance <= 2.50 M15 ATR.
+- Profit-space gate: nearest confirmed H1 opposing pivot must leave at least 1.80R of room. TP1 = 1.50R; TP2 is capped at the lesser of 2.20R or 90% of that available room.
+- RSI M15 confirmation remains in place. Maximum three new plans per Bangkok calendar day; planned risk ceiling 1% per plan.
+- These thresholds are conservative screening rules, not a measured win probability or proof of profitability. They must be evaluated with realistic spread/slippage and forward-tested before increasing risk.
 
 ## Entry strategy skill library
 See [skills/entry-trading/SKILL.md](skills/entry-trading/SKILL.md) for a structured library covering trend pullbacks, breakout/retests, channel breakouts, liquidity sweeps, FVG, order blocks, premium/discount, market structure shifts, support/resistance, range false-breaks, Bollinger mean reversion, RSI divergence, session/opening-range, VWAP, volatility expansion and candlestick triggers.
