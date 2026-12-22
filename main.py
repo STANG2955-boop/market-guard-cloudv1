@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import urllib.error
@@ -502,6 +503,7 @@ def load_state():
     state.setdefault("daily_counts", {})
     state.setdefault("trade_history", [])
     state.setdefault("signal_log", [])
+    state.setdefault("notification_history", [])
     return state
 
 def save_state(state):
@@ -575,6 +577,17 @@ def monitor_plan(plan, q, now, trade_history, allow_new_entries=True):
         alerts.append(f"✅ {plan['symbol']} แตะ TP1 {fmt(plan['tp1'])} — พิจารณาจัดการความเสี่ยงตามแผนของคุณ")
     return alerts
 
+def signal_alert_key(result):
+    """Stable idempotency key for one confirmed M15/M5 entry setup."""
+    parts = [
+        result.get("symbol"), result.get("side"), result.get("m15_setup_type"),
+        result.get("entry_bar_time"), result.get("m5_bar_time"),
+        fmt(result.get("m15_setup_level")),
+    ]
+    raw = "|".join(str(part or "") for part in parts)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def create_plan(result, now):
     return {
         "symbol": result["symbol"], "side": result["side"],
@@ -583,7 +596,11 @@ def create_plan(result, now):
         "status": "PENDING", "created_at": now.isoformat(),
         "expires_at": (now + timedelta(hours=PENDING_EXPIRY_HOURS)).isoformat(),
         "tp1_hit": False, "risk_percent": RISK_PERCENT,
-        "source": result["source"]
+        "source": result["source"],
+        "alert_key": result.get("alert_key"),
+        "m15_setup_type": result.get("m15_setup_type"),
+        "m15_setup_level": result.get("m15_setup_level"),
+        "m5_bar_time": result.get("m5_bar_time")
     }
 
 def build_message(results, errors, alerts, state, now, btc_reference=None, calendar_events=None, calendar_error=None):
@@ -689,6 +706,41 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
     ]
     return "\n".join(lines)
 
+def build_event_message(alerts, new_signals, now):
+    """Create an event-only alert; no WAIT/REJECTED status reports are sent."""
+    local = now.astimezone(BANGKOK)
+    lines = [
+        "🛡️ MARKET GUARD — CONFIRMED EVENT",
+        f"เวลาแจ้งเตือน: {local:%d/%m/%Y %H:%M:%S} (เวลาไทย)",
+        "ตรวจ H4 / H1 / M15 / M5 | XAUUSD / BTCUSD",
+        ""
+    ]
+    for event in new_signals:
+        r = event["result"]
+        lines.extend([
+            f"🟢 {r['symbol']} {r['side']} — CONFIRMED ENTRY SETUP",
+            f"รูปแบบ M15: {r.get('m15_setup_type') or '-'} | M5 ยืนยัน: {'ผ่าน' if r.get('m5_confirmed') else 'ไม่ผ่าน'}",
+            f"ราคาอ้างอิง: {fmt(r.get('price'))} | Spread: {fmt(r.get('spread'))}",
+            f"Entry: {fmt(r.get('entry'))} | SL: {fmt(r.get('sl'))}",
+            f"TP1: {fmt(r.get('tp1'))} | TP2: {fmt(r.get('tp2'))}",
+            f"พื้นที่ถึงแนวต้าน/แนวรับ H1: {fmt(r.get('opposing_level'))} ({r.get('room_r'):.2f}R)" if r.get("room_r") is not None else "พื้นที่กำไร H1: -",
+            f"Spread/ATR: {r.get('spread_atr'):.3f} | ระยะไล่ราคา: {r.get('chase_atr'):.3f} ATR" if r.get("spread_atr") is not None and r.get("chase_atr") is not None else "",
+            f"แท่งปิด M15: {r.get('entry_bar_time') or '-'} | M5: {r.get('m5_bar_time') or '-'}",
+            f"แหล่งราคา: {r.get('source') or '-'} | เวลา quote: {r.get('quote_time') or '-'}",
+            "สถานะ: แผนแจ้งเตือนเท่านั้น — ยังไม่มีการเปิดออเดอร์จริง",
+            ""
+        ])
+    if alerts:
+        lines.append("🔔 การเปลี่ยนแปลงของแผนที่ติดตาม:")
+        lines.extend(f"• {line}" for line in alerts)
+        lines.append("")
+    lines.extend([
+        "หมายเหตุ: ต้องตรวจราคา/Spread และยืนยันกับ Wisdom MT5 ก่อนตัดสินใจ",
+        "ไม่มีคำสั่งซื้อขายอัตโนมัติ"
+    ])
+    return "\n".join(line for line in lines if line is not None)
+
+
 def split_discord_message(message, limit=1900):
     """Split long reports into Discord-safe content messages, preserving lines."""
     chunks, current = [], ""
@@ -715,6 +767,7 @@ def send_discord(message):
         raise DataError("ยังไม่ได้ตั้ง DISCORD_WEBHOOK_URL ใน GitHub Actions Secrets")
     if not webhook_url.startswith("https://discord.com/api/webhooks/") and not webhook_url.startswith("https://discordapp.com/api/webhooks/"):
         raise DataError("DISCORD_WEBHOOK_URL ไม่ใช่ Discord Webhook URL ที่รองรับ")
+    http_statuses = []
     for chunk in split_discord_message(message):
         body = json.dumps({"content": chunk, "allowed_mentions": {"parse": []}}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
@@ -725,10 +778,61 @@ def send_discord(message):
             with urllib.request.urlopen(req, timeout=20) as response:
                 if response.status not in (200, 204):
                     raise DataError(f"Discord ส่งข้อความไม่สำเร็จ (HTTP {response.status})")
+                http_statuses.append(response.status)
         except urllib.error.HTTPError as exc:
             # Do not print the webhook URL; it is a credential.
             detail = exc.read().decode("utf-8", errors="replace")[:500]
             raise DataError(f"Discord ส่งข้อความไม่สำเร็จ (HTTP {exc.code}): {detail}") from None
+    return {"http_statuses": http_statuses, "chunks_sent": len(http_statuses)}
+
+
+def dispatch_notifications(alerts, new_signals, state, now):
+    """Send only real plan events; persist notification history only after Discord accepts them."""
+    if not alerts and not new_signals:
+        return None
+
+    message = build_event_message(alerts, new_signals, now)
+    delivery = send_discord(message)  # If this fails, no sent-history record is written.
+    sent_at = now.isoformat()
+    history = state.setdefault("notification_history", [])
+    signal_log = state.setdefault("signal_log", [])
+
+    for event in new_signals:
+        r = event["result"]
+        details = {
+            "symbol": r.get("symbol"), "side": r.get("side"),
+            "entry": r.get("entry"), "sl": r.get("sl"),
+            "tp1": r.get("tp1"), "tp2": r.get("tp2"),
+            "price_at_alert": r.get("price"), "spread": r.get("spread"),
+            "spread_atr": r.get("spread_atr"), "chase_atr": r.get("chase_atr"),
+            "m15_setup_type": r.get("m15_setup_type"),
+            "m15_setup_level": r.get("m15_setup_level"),
+            "m5_confirmed": r.get("m5_confirmed"),
+            "opposing_level": r.get("opposing_level"), "room_r": r.get("room_r"),
+            "stop_atr": r.get("stop_atr"), "quote_time": r.get("quote_time"),
+            "m15_bar_time": r.get("entry_bar_time"), "m5_bar_time": r.get("m5_bar_time"),
+            "source": r.get("source"),
+        }
+        history.append({
+            "type": "ENTRY_SIGNAL", "alert_key": event["alert_key"],
+            "sent_at": sent_at, "delivery": delivery, "details": details,
+        })
+        signal_log.append({
+            "time": sent_at, "status": "CONFIRMED_SENT",
+            "alert_key": event["alert_key"], **details,
+        })
+
+    for line in alerts:
+        history.append({
+            "type": "PLAN_EVENT", "sent_at": sent_at,
+            "delivery": delivery, "event": line,
+        })
+
+    state["notification_history"] = history[-2000:]
+    state["signal_log"] = signal_log[-2000:]
+    state["last_notification_at"] = sent_at
+    save_state(state)
+    return {"message": message, "delivery": delivery}
 
 def main():
     now = now_utc()
@@ -736,6 +840,11 @@ def main():
     state = load_state()
     state["daily_counts"] = {k: v for k, v in state["daily_counts"].items() if k >= local_day}
     alerts, results, errors = [], [], []
+    new_signals = []
+    notified_keys = {
+        item.get("alert_key") for item in state.get("notification_history", [])
+        if item.get("type") == "ENTRY_SIGNAL" and item.get("alert_key")
+    }
     quotes = {}
 
     btc_reference, calendar_events, calendar_error = None, [], None
@@ -754,9 +863,9 @@ def main():
     # If the calendar cannot be verified, fail closed for new/pending entries.
     news_block = blocked_event is not None or calendar_error is not None
     if calendar_error:
-        alerts.append("🛑 ตรวจปฏิทินข่าว USD ไม่สำเร็จ — ระงับแผนเข้าใหม่ชั่วคราวเพื่อความปลอดภัย")
+        print("NEWS GUARD: Calendar unavailable; new/pending entries are paused (fail-closed).")
     elif blocked_event:
-        alerts.append(f"📰 ใกล้ข่าว USD สำคัญ: {blocked_event['name']} เวลา {blocked_event['time'].astimezone(BANGKOK):%H:%M} น. — งดแผนเข้าใหม่")
+        print(f"NEWS GUARD: {blocked_event['name']} — new/pending entries are paused.")
 
     for symbol, plan in list(state["plans"].items()):
         if plan["status"] not in ("PENDING", "ACTIVE", "TP1_HIT"):
@@ -764,7 +873,8 @@ def main():
         try:
             q = quote(symbol)
             quotes[symbol] = q
-            alerts.extend(monitor_plan(plan, q, now, state["trade_history"], allow_new_entries=not news_block))
+            plan_alerts = monitor_plan(plan, q, now, state["trade_history"], allow_new_entries=not news_block)
+            alerts.extend(plan_alerts)
         except Exception as exc:
             errors.append(f"{symbol} ติดตามแผนเดิมไม่ได้: {type(exc).__name__}: {exc}")
 
@@ -806,45 +916,38 @@ def main():
                 ]
 
             results.append(result)
-            signal_status = (
-                "CONFIRMED" if result.get("side") else
-                ("WAIT_FOR_M5" if result.get("preview_side") and result.get("m15_setup_type") else
-                 ("WAIT_FOR_CLOSE" if result.get("preview_side") else "REJECTED"))
-            )
-            state.setdefault("signal_log", []).append({
-                "time": now.isoformat(), "symbol": symbol, "status": signal_status,
-                "side": result.get("side") or result.get("preview_side"),
-                "price": result.get("price"), "closed_bar_time": result.get("closed_bar_time"),
-                "entry_bar_time": result.get("entry_bar_time"),
-                "forming_bar_time": result.get("forming_bar_time"),
-                "reasons": result.get("no_entry_reasons", []),
-                "preview_reason": result.get("preview_reason"),
-                "m15_setup_type": result.get("m15_setup_type"),
-                "m5_confirmed": result.get("m5_confirmed"),
-                "spread_atr": result.get("spread_atr"),
-                "chase_atr": result.get("chase_atr"),
-                "room_r": result.get("room_r"),
-                "opposing_level": result.get("opposing_level"),
-                "stop_atr": result.get("stop_atr"),
-                "news_blocked": result.get("news_blocked", False),
-            })
-            state["signal_log"] = state["signal_log"][-10000:]
             existing = state["plans"].get(symbol)
             live = existing and existing["status"] in ("PENDING", "ACTIVE", "TP1_HIT")
             if result["side"] and not live and state["daily_counts"].get(local_day, 0) < MAX_NEW_PLANS_PER_DAY:
-                state["plans"][symbol] = create_plan(result, now)
-                state["daily_counts"][local_day] = state["daily_counts"].get(local_day, 0) + 1
-                alerts.append(f"🆕 {symbol} สร้างแผน {result['side']} ใหม่: Entry {fmt(result['entry'])}, SL {fmt(result['sl'])}, TP1 {fmt(result['tp1'])}, TP2 {fmt(result['tp2'])} — รอราคาแตะ")
+                alert_key = signal_alert_key(result)
+                if alert_key not in notified_keys:
+                    result["alert_key"] = alert_key
+                    state["plans"][symbol] = create_plan(result, now)
+                    state["daily_counts"][local_day] = state["daily_counts"].get(local_day, 0) + 1
+                    new_signals.append({
+                        "type": "ENTRY_SIGNAL", "alert_key": alert_key,
+                        "symbol": symbol, "side": result["side"], "result": result,
+                    })
+                    alerts.append(
+                        f"🆕 {symbol} สร้างแผน {result['side']} ใหม่: "
+                        f"Entry {fmt(result['entry'])}, SL {fmt(result['sl'])}, "
+                        f"TP1 {fmt(result['tp1'])}, TP2 {fmt(result['tp2'])} — รอราคาแตะ"
+                    )
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
             errors.append(f"{symbol}: {detail}")
             results.append({"symbol": symbol, "data_error": detail})
 
     state["last_run"] = now.isoformat()
-    message = build_message(results, errors, alerts, state, now, btc_reference, calendar_events, calendar_error)
-    send_discord(message)
-    save_state(state)
-    print(message)
+    dispatched = dispatch_notifications(alerts, new_signals, state, now)
+    if dispatched:
+        print(dispatched["message"])
+        print(f"Notification delivery accepted by Discord: {dispatched['delivery']}")
+    else:
+        print("No confirmed entry or plan event this scan; Discord notification intentionally suppressed.")
+    if errors:
+        for error in errors:
+            print(f"MONITORING DATA WARNING (no signal sent): {error}")
 
 if __name__ == "__main__":
     main()
