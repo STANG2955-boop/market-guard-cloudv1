@@ -791,7 +791,14 @@ def dispatch_notifications(alerts, new_signals, state, now):
     if not alerts and not new_signals:
         return None
 
-    message = build_event_message(alerts, new_signals, now)
+    # The new-entry detail is already represented by ENTRY_SIGNAL; do not
+    # duplicate the same "plan created" line as a separate PLAN_EVENT record.
+    signal_prefixes = [f"🆕 {event['symbol']} สร้างแผน" for event in new_signals]
+    plan_alerts = [
+        line for line in alerts
+        if not any(line.startswith(prefix) for prefix in signal_prefixes)
+    ]
+    message = build_event_message(plan_alerts, new_signals, now)
     delivery = send_discord(message)  # If this fails, no sent-history record is written.
     sent_at = now.isoformat()
     history = state.setdefault("notification_history", [])
@@ -822,7 +829,7 @@ def dispatch_notifications(alerts, new_signals, state, now):
             "alert_key": event["alert_key"], **details,
         })
 
-    for line in alerts:
+    for line in plan_alerts:
         history.append({
             "type": "PLAN_EVENT", "sent_at": sent_at,
             "delivery": delivery, "event": line,
