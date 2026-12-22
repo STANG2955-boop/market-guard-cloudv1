@@ -21,6 +21,13 @@ PENDING_EXPIRY_HOURS = 24  # pending plan expiry; M15 entry + closed H1 ICT filt
 class DataError(Exception):
     pass
 
+def is_monitoring_window(now):
+    """Weekdays, Bangkok time 09:00-17:55; prevents manual/night scans outside scope."""
+    local = now.astimezone(BANGKOK)
+    minute_of_day = local.hour * 60 + local.minute
+    return local.weekday() < 5 and (9 * 60) <= minute_of_day <= (17 * 60 + 55)
+
+
 def now_utc():
     return datetime.now(timezone.utc)
 
@@ -843,6 +850,9 @@ def dispatch_notifications(alerts, new_signals, state, now):
 
 def main():
     now = now_utc()
+    if not is_monitoring_window(now):
+        print("Outside Market Guard monitoring window (weekdays 09:00-17:55 Asia/Bangkok); no scan or notification sent.")
+        return
     local_day = now.astimezone(BANGKOK).strftime("%Y-%m-%d")
     state = load_state()
     state["daily_counts"] = {k: v for k, v in state["daily_counts"].items() if k >= local_day}
