@@ -195,7 +195,7 @@ MIN_ROOM_TO_STRUCTURE_R = 1.80
 
 
 def is_in_news_quiet_window(now, event_time):
-    """Preserve the existing high-impact USD event window: -15m to +30m."""
+    """Preserve the existing test: event_time is between now-15m and now+30m."""
     return now - timedelta(minutes=15) <= event_time <= now + timedelta(minutes=30)
 
 
@@ -606,7 +606,7 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
         lines += [
             f"📊 {r['symbol']} | 4H: {r['trend']} | H1: {r['setup']} | Entry: M15",
             f"ราคา: {fmt(r['price'])} | RSI M15: {r['rsi']:.1f} | Spread: {fmt(r['spread'])}",
-            f"แท่ง H1 ปิดล่าสุด: {r.get('closed_bar_time') or '-'} | แท่ง M15 ปิดล่าสุด: {r.get('entry_bar_time') or '-'}",
+            f"แท่งปิด H1: {r.get('closed_bar_time') or '-'} | M15: {r.get('entry_bar_time') or '-'} | M5: {r.get('m5_bar_time') or '-'}",
             f"Feed: {r['source']} | อายุราคา: {r.get('quote_age_seconds', 0):.0f} วินาที"
         ]
         ict = r.get("ict", {})
@@ -735,8 +735,9 @@ def main():
         blocked_event = None
         calendar_error = f"{type(exc).__name__}: {exc}"
 
-    # Preserve the existing -15m/+30m high-impact USD blackout. If the calendar
-    # cannot be verified, fail closed for new/pending entries rather than guess.
+    # Preserve the existing event-time test: event_time in [now-15m, now+30m],
+    # equivalent to blocking new entries from 30m before until 15m after the event.
+    # If the calendar cannot be verified, fail closed for new/pending entries.
     news_block = blocked_event is not None or calendar_error is not None
     if calendar_error:
         alerts.append("🛑 ตรวจปฏิทินข่าว USD ไม่สำเร็จ — ระงับแผนเข้าใหม่ชั่วคราวเพื่อความปลอดภัย")
@@ -785,9 +786,17 @@ def main():
                 result["news_blocked"] = True
                 result["preview_side"] = None
                 result["preview_reason"] = None
+                result["no_entry_reasons"] = [
+                    "อยู่ในช่วงงดแผนใหม่ตามช่วงข่าว USD" if blocked_event else
+                    "ตรวจสอบปฏิทินข่าว USD ไม่ได้ จึงระงับแผนใหม่แบบ fail-closed"
+                ]
 
             results.append(result)
-            signal_status = "CONFIRMED" if result.get("side") else ("WAIT_FOR_CLOSE" if result.get("preview_side") else "REJECTED")
+            signal_status = (
+                "CONFIRMED" if result.get("side") else
+                ("WAIT_FOR_M5" if result.get("preview_side") and result.get("m15_setup_type") else
+                 ("WAIT_FOR_CLOSE" if result.get("preview_side") else "REJECTED"))
+            )
             state.setdefault("signal_log", []).append({
                 "time": now.isoformat(), "symbol": symbol, "status": signal_status,
                 "side": result.get("side") or result.get("preview_side"),
@@ -796,6 +805,14 @@ def main():
                 "forming_bar_time": result.get("forming_bar_time"),
                 "reasons": result.get("no_entry_reasons", []),
                 "preview_reason": result.get("preview_reason"),
+                "m15_setup_type": result.get("m15_setup_type"),
+                "m5_confirmed": result.get("m5_confirmed"),
+                "spread_atr": result.get("spread_atr"),
+                "chase_atr": result.get("chase_atr"),
+                "room_r": result.get("room_r"),
+                "opposing_level": result.get("opposing_level"),
+                "stop_atr": result.get("stop_atr"),
+                "news_blocked": result.get("news_blocked", False),
             })
             state["signal_log"] = state["signal_log"][-10000:]
             existing = state["plans"].get(symbol)
