@@ -1,13 +1,13 @@
-name: Market Guard M15 Entry + H1 ICT Monitor
-run-name: Market Guard scheduled analysis (${{ github.event_name }})
+name: Market Guard Background Entry Monitor
+run-name: Market Guard background scan (${{ github.event_name }})
 
-# Bangkok time (UTC+7): weekdays only, Monday-Friday.
-# GitHub Actions cron is UTC. Keep all three primary slots in this single workflow.
+# Bangkok time (UTC+7), weekdays only.
+# Every 5 minutes from 09:00 through 17:55 ICT. The 09:37 anchor remains explicit;
+# 13:00 and 17:00 are naturally included in the five-minute scan schedule.
 on:
   schedule:
-    - cron: "37 2 * * 1-5" # 09:37 Asia/Bangkok, Monday-Friday
-    - cron: "0 6 * * 1-5"  # 13:00 Asia/Bangkok, Monday-Friday
-    - cron: "0 10 * * 1-5" # 17:00 Asia/Bangkok, Monday-Friday
+    - cron: "*/5 2-10 * * 1-5" # 09:00-17:55 Asia/Bangkok, Monday-Friday
+    - cron: "37 2 * * 1-5"    # 09:37 Asia/Bangkok, Monday-Friday
   workflow_dispatch:
   push:
     paths:
@@ -54,8 +54,8 @@ jobs:
           echo "Event: $GITHUB_EVENT_NAME"
           echo "Scheduled UTC: ${{ github.event.schedule || 'manual dispatch' }}"
           echo "Runner UTC: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-          echo "Expected Bangkok weekday slots: 09:37, 13:00, 17:00"
-      - name: Run Market Guard analysis and send Discord report
+          echo "Expected Bangkok weekday monitoring: every 5 minutes, 09:00-17:55; anchors 09:37, 13:00, 17:00"
+      - name: Run background chart scan and send only new confirmed events
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python main.py
