@@ -250,8 +250,8 @@ def m15_entry_setup(bars, side, volatility):
     return {"confirmed": False, "kind": None, "level": breakout}
 
 
-def m5_micro_confirmation(bars, side):
-    """Require a closed M5 close-break beyond the previous three closed bars."""
+def m5_micro_confirmation(bars, side, setup_level=None):
+    """Require a closed M5 close-break aligned with the confirmed M15 setup."""
     if len(bars) < 10:
         return False
     last = bars[-1]
@@ -261,8 +261,12 @@ def m5_micro_confirmation(bars, side):
     candle_range = max(high - low, 1e-12)
     close_position = (close - low) / candle_range
     if side == "BUY":
-        return close > max(float(x["high"]) for x in prior) and close > opn and close_position >= 0.60
-    return close < min(float(x["low"]) for x in prior) and close < opn and close_position <= 0.40
+        structure_break = close > max(float(x["high"]) for x in prior)
+        aligned_to_setup = setup_level is None or close > float(setup_level)
+        return structure_break and aligned_to_setup and close > opn and close_position >= 0.60
+    structure_break = close < min(float(x["low"]) for x in prior)
+    aligned_to_setup = setup_level is None or close < float(setup_level)
+    return structure_break and aligned_to_setup and close < opn and close_position <= 0.40
 
 
 def nearest_opposing_level(bars, side, entry):
@@ -379,7 +383,14 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
     m15_setup = m15_entry_setup(entry_bars, candidate, volatility) if candidate and volatility else {
         "confirmed": False, "kind": None, "level": None
     }
-    m5_ok = m5_micro_confirmation(timing_bars, candidate) if candidate and m15_setup["confirmed"] else False
+    m15_close_time = candle_timestamp(m15_last, symbol, "15m") + timedelta(minutes=15)
+    m5_close_time = candle_timestamp(timing_bars[-1], symbol, "5m") + timedelta(minutes=5)
+    m5_after_m15_close = m5_close_time >= m15_close_time
+    m5_ok = (
+        m5_after_m15_close and
+        m5_micro_confirmation(timing_bars, candidate, m15_setup.get("level"))
+        if candidate and m15_setup["confirmed"] else False
+    )
 
     spread = q["_ask"] - q["_bid"]
     chase_atr = abs(q["_mid"] - float(m15_last["close"])) / volatility if volatility else None
@@ -428,8 +439,10 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
             reasons.append("ICT H1: ยังไม่พบ FVG ตามทิศทางในแท่ง H1 ล่าสุด")
         if not m15_setup["confirmed"]:
             reasons.append("M15: ยังไม่เกิด Breakout–Retest หรือ EMA20 Pullback ที่ปิดแท่งยืนยัน")
-        if m15_setup["confirmed"] and not m5_ok:
-            reasons.append("M5: ยังไม่ปิดยืนยันทะลุโครงสร้างย่อย 3 แท่งตามทิศทาง")
+        if m15_setup["confirmed"] and not m5_after_m15_close:
+            reasons.append("M5: แท่งย่อยล่าสุดยังไม่ปิดหลังแท่ง M15 ยืนยัน")
+        elif m15_setup["confirmed"] and not m5_ok:
+            reasons.append("M5: ยังไม่ปิดยืนยันทะลุโครงสร้างย่อย 3 แท่งและสอดคล้องกับระดับ M15")
         if not rsi_ok:
             reasons.append(f"RSI M15 {momentum:.1f} อยู่นอกช่วง " + ("BUY 48–68" if candidate == "BUY" else "SELL 32–52"))
         if not spread_ok:
@@ -447,7 +460,8 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
         "preview_side": preview_side, "preview_reason": preview_reason,
         "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
         "m15_setup_type": m15_setup.get("kind"), "m15_setup_level": m15_setup.get("level"),
-        "m5_confirmed": m5_ok, "spread_atr": geometry.get("spread_atr"),
+        "m5_confirmed": m5_ok, "m5_after_m15_close": m5_after_m15_close,
+        "spread_atr": geometry.get("spread_atr"),
         "chase_atr": chase_atr, "opposing_level": geometry.get("opposing_level"),
         "room_r": geometry.get("room_r"), "stop_atr": geometry.get("stop_atr"),
         "quote_time": q.get("timestamp"), "source": q.get("source", "unknown"),
