@@ -138,7 +138,10 @@ class NotificationHistoryTests(unittest.TestCase):
         now = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
         delivery = {"http_statuses": [204], "chunks_sent": 1}
         with patch("main.send_discord", return_value=delivery), patch("main.save_state") as saver:
-            outcome = main.dispatch_notifications(["new confirmed setup"], [self._signal_event()], state, now)
+            outcome = main.dispatch_notifications(
+                ["🆕 XAUUSD สร้างแผน BUY ใหม่: Entry 3600, SL 3590, TP1 3615, TP2 3622 — รอราคาแตะ"],
+                [self._signal_event()], state, now
+            )
         self.assertIsNotNone(outcome)
         saver.assert_called_once_with(state)
         self.assertEqual(len(state["notification_history"]), 1)
