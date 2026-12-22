@@ -92,5 +92,69 @@ class NewsGuardTests(unittest.TestCase):
         self.assertEqual(alerts, [])
 
 
+class NotificationHistoryTests(unittest.TestCase):
+    def _signal_event(self):
+        result = {
+            "symbol": "XAUUSD", "side": "BUY",
+            "entry": 3600.0, "sl": 3590.0, "tp1": 3615.0, "tp2": 3622.0,
+            "price": 3600.2, "spread": 0.1, "spread_atr": 0.05,
+            "chase_atr": 0.12, "m15_setup_type": "BREAKOUT_RETEST",
+            "m15_setup_level": 3599.0, "m5_confirmed": True,
+            "opposing_level": 3630.0, "room_r": 3.0, "stop_atr": 1.2,
+            "quote_time": "2026-12-22T10:00:00+00:00",
+            "entry_bar_time": "2026-12-22T09:45:00+00:00",
+            "m5_bar_time": "2026-12-22T09:55:00+00:00",
+            "source": "test-feed",
+        }
+        return {
+            "type": "ENTRY_SIGNAL", "alert_key": "stable-test-key",
+            "symbol": "XAUUSD", "side": "BUY", "result": result,
+        }
+
+    def test_no_events_means_no_discord_message_or_history_write(self):
+        state = {"notification_history": [], "signal_log": []}
+        now = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+        with patch("main.send_discord") as sender, patch("main.save_state") as saver:
+            outcome = main.dispatch_notifications([], [], state, now)
+        self.assertIsNone(outcome)
+        sender.assert_not_called()
+        saver.assert_not_called()
+        self.assertEqual(state["notification_history"], [])
+
+    def test_history_is_written_only_after_discord_accepts_message(self):
+        state = {"notification_history": [], "signal_log": []}
+        now = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+        delivery = {"http_statuses": [204], "chunks_sent": 1}
+        with patch("main.send_discord", return_value=delivery), patch("main.save_state") as saver:
+            outcome = main.dispatch_notifications(["new confirmed setup"], [self._signal_event()], state, now)
+        self.assertIsNotNone(outcome)
+        saver.assert_called_once_with(state)
+        self.assertEqual(len(state["notification_history"]), 1)
+        record = state["notification_history"][0]
+        self.assertEqual(record["type"], "ENTRY_SIGNAL")
+        self.assertEqual(record["alert_key"], "stable-test-key")
+        self.assertEqual(record["delivery"], delivery)
+        self.assertEqual(record["details"]["entry"], 3600.0)
+        self.assertEqual(state["signal_log"][0]["status"], "CONFIRMED_SENT")
+
+    def test_failed_discord_delivery_does_not_write_sent_history(self):
+        state = {"notification_history": [], "signal_log": []}
+        now = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+        with patch("main.send_discord", side_effect=main.DataError("Discord unavailable")), patch("main.save_state") as saver:
+            with self.assertRaises(main.DataError):
+                main.dispatch_notifications(["new confirmed setup"], [self._signal_event()], state, now)
+        saver.assert_not_called()
+        self.assertEqual(state["notification_history"], [])
+        self.assertEqual(state["signal_log"], [])
+
+    def test_signal_key_changes_when_new_m5_confirmation_bar_appears(self):
+        event = self._signal_event()
+        first = main.signal_alert_key(event["result"])
+        changed = dict(event["result"])
+        changed["m5_bar_time"] = "2026-12-22T10:00:00+00:00"
+        self.assertNotEqual(first, main.signal_alert_key(changed))
+        self.assertEqual(first, main.signal_alert_key(event["result"]))
+
+
 if __name__ == "__main__":
     unittest.main()
