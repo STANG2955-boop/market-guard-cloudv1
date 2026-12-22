@@ -195,14 +195,17 @@ Minimum evidence is not a universal trade-count number; report confidence interv
 - High discretion / weak independent validation: ICT/SMC labels such as engineered liquidity, order blocks, kill zones, CHoCH and FVG combinations. Their rules can be studied, but claims of institutional intent or reliable predictive edge must not be stated as fact.
 - No method guarantees profit. A backtest is a falsifiable test, not a forecast.
 
-## Current production baseline (do not silently change)
+## Current production baseline (versioned entry-quality revision)
 
-The current production analyzer remains:
+The current production analyzer uses:
 - 4H EMA20/EMA50 directional bias.
-- H1 closed-candle EMA trend alignment plus ICT-inspired liquidity sweep, displacement and 3-candle FVG checklist.
-- M15 closed-candle previous high/low break plus RSI range confirmation.
-- M15 ATR/candle-based SL and TP1 1.5R / TP2 2.2R.
-- Existing freshness, news, BTC cross-check, daily plan and 1% risk ceiling protections.
-- Forming M15 candle is preview only; no confirmed signal until close.
+- H1 closed-candle EMA trend alignment plus ICT-inspired liquidity sweep/reclaim, displacement and 3-candle FVG checks.
+- M15 closed-candle Breakout-Retest or EMA20 Pullback setup; forming M15 candles are preview-only.
+- M5 final confirmation: closed candle breaks the prior three-bar micro range, agrees with the M15 setup level, and closes at/after the M15 confirmation.
+- Quality gates: spread <= 0.12 M15 ATR; quote distance from the M15 confirmation close <= 0.50 ATR; structural/ATR stop distance <= 2.50 ATR.
+- Reward-space gate: nearest confirmed H1 opposing pivot must leave >= 1.80R; TP1 = 1.50R; TP2 is capped at min(2.20R, 90% of available room).
+- Existing quote/candle freshness, BTC independent-source cross-check, daily plan cap and 1% risk ceiling protections.
+- News calendar retains the original event-time check (event_time between now - 15m and now + 30m, equivalent to blocking 30m before and 15m after the event). If the calendar cannot be verified, new and pending entries fail closed; already-active plans continue SL/TP monitoring.
+- These are conservative screening heuristics, not validated profitability or a win-rate claim. The thresholds require realistic cost modelling, out-of-sample evaluation and forward testing.
 
-New strategy families in this library are research candidates only. They must not be silently blended into the baseline. Each requires separate backtest evidence, versioning and explicit approval before production activation.
+Other strategy families in this library remain research candidates. They must not be silently blended into production; each requires objective definitions, backtest evidence, versioning and explicit approval before activation.
