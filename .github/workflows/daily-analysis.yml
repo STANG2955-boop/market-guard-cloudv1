@@ -38,6 +38,8 @@ jobs:
           echo "Expected Bangkok slots on weekdays: 09:37, 13:00, 17:00"
       - name: Check Python syntax
         run: python -m py_compile main.py
+      - name: Run Market Guard unit tests
+        run: python -m unittest discover -s tests -v
       - name: Run Market Guard analysis and send Discord report
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
