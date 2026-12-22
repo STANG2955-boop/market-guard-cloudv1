@@ -12,6 +12,7 @@ on:
   push:
     paths:
       - "main.py"
+      - "tests/**"
       - ".github/workflows/daily-analysis.yml"
 
 permissions:
