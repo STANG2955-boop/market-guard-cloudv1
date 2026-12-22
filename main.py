@@ -68,7 +68,7 @@ def candles(symbol, interval, limit=160, include_open=False):
     query = urllib.parse.urlencode({"interval": interval, "limit": limit})
     payload = get_json(f"{BASE}/{symbol}/ohlc?{query}")
     all_bars = payload.get("bars", [])
-    interval_seconds = {"4h": 4 * 3600, "1h": 3600, "15m": 15 * 60}.get(interval)
+    interval_seconds = {"4h": 4 * 3600, "1h": 3600, "15m": 15 * 60, "5m": 5 * 60}.get(interval)
     if interval_seconds is None:
         raise DataError(f"{symbol} {interval}: ไม่รองรับช่วงเวลา")
 
@@ -145,7 +145,7 @@ def upcoming_us_events(now):
             })
     selected.sort(key=lambda e: e["time"])
     block_event = next(
-        (e for e in selected if now - timedelta(minutes=15) <= e["time"] <= now + timedelta(minutes=30)),
+        (e for e in selected if is_in_news_quiet_window(now, e["time"])),
         None
     )
     return selected[:6], block_event
@@ -186,20 +186,189 @@ def ict_structure(bars, side):
     return {"sweep":bool(sweeps), "displacement":displacement, "fvg":bool(fvg), "sweep_level":sweeps[-1] if sweeps else None}
 
 
+
+# Conservative entry-quality gates. These are research thresholds, not a profit guarantee.
+MAX_SPREAD_ATR = 0.12
+MAX_CHASE_ATR = 0.50
+MAX_STOP_ATR = 2.50
+MIN_ROOM_TO_STRUCTURE_R = 1.80
+
+
+def is_in_news_quiet_window(now, event_time):
+    """Preserve the existing high-impact USD event window: -15m to +30m."""
+    return now - timedelta(minutes=15) <= event_time <= now + timedelta(minutes=30)
+
+
+def m15_entry_setup(bars, side, volatility):
+    """Closed-M15 breakout/retest or EMA20 pullback confirmation."""
+    if len(bars) < 30 or volatility <= 0:
+        return {"confirmed": False, "kind": None, "level": None}
+    last = bars[-1]
+    high, low = float(last["high"]), float(last["low"])
+    opn, close = float(last["open"]), float(last["close"])
+    candle_range = max(high - low, 1e-12)
+    close_position = (close - low) / candle_range
+
+    # Find a breakout on one of the preceding five closed candles, then demand
+    # that the latest closed candle retests and reclaims the broken level.
+    breakout = None
+    for i in range(max(10, len(bars) - 6), len(bars) - 1):
+        prior = bars[max(0, i - 8):i]
+        if len(prior) < 5:
+            continue
+        bar = bars[i]
+        bar_open, bar_close = float(bar["open"]), float(bar["close"])
+        if side == "BUY":
+            level = max(float(x["high"]) for x in prior)
+            if bar_close > level and bar_close > bar_open:
+                breakout = level
+        else:
+            level = min(float(x["low"]) for x in prior)
+            if bar_close < level and bar_close < bar_open:
+                breakout = level
+
+    if breakout is not None:
+        if side == "BUY":
+            retested = low <= breakout + 0.20 * volatility and low >= breakout - 0.25 * volatility
+            reclaimed = close > breakout and close > opn and close_position >= 0.55
+        else:
+            retested = high >= breakout - 0.20 * volatility and high <= breakout + 0.25 * volatility
+            reclaimed = close < breakout and close < opn and close_position <= 0.45
+        if retested and reclaimed:
+            return {"confirmed": True, "kind": "BREAKOUT_RETEST", "level": breakout}
+
+    closes = [float(x["close"]) for x in bars]
+    ema20 = ema(closes, 20)
+    if side == "BUY":
+        touched = low <= ema20 + 0.15 * volatility and low >= ema20 - 0.35 * volatility
+        confirmed = touched and close > ema20 and close > opn and close_position >= 0.60
+    else:
+        touched = high >= ema20 - 0.15 * volatility and high <= ema20 + 0.35 * volatility
+        confirmed = touched and close < ema20 and close < opn and close_position <= 0.40
+    if confirmed:
+        return {"confirmed": True, "kind": "EMA_PULLBACK", "level": ema20}
+    return {"confirmed": False, "kind": None, "level": breakout}
+
+
+def m5_micro_confirmation(bars, side):
+    """Require a closed M5 close-break beyond the previous three closed bars."""
+    if len(bars) < 10:
+        return False
+    last = bars[-1]
+    prior = bars[-4:-1]
+    high, low = float(last["high"]), float(last["low"])
+    opn, close = float(last["open"]), float(last["close"])
+    candle_range = max(high - low, 1e-12)
+    close_position = (close - low) / candle_range
+    if side == "BUY":
+        return close > max(float(x["high"]) for x in prior) and close > opn and close_position >= 0.60
+    return close < min(float(x["low"]) for x in prior) and close < opn and close_position <= 0.40
+
+
+def nearest_opposing_level(bars, side, entry):
+    """Nearest confirmed H1 pivot beyond entry; pivots have two closed bars on the right."""
+    data = bars[-120:]
+    levels = []
+    for i in range(2, len(data) - 2):
+        if side == "BUY":
+            pivot = float(data[i]["high"])
+            left = [float(data[j]["high"]) for j in (i - 2, i - 1)]
+            right = [float(data[j]["high"]) for j in (i + 1, i + 2)]
+            if pivot > entry and pivot > max(left) and pivot >= max(right):
+                levels.append(pivot)
+        else:
+            pivot = float(data[i]["low"])
+            left = [float(data[j]["low"]) for j in (i - 2, i - 1)]
+            right = [float(data[j]["low"]) for j in (i + 1, i + 2)]
+            if pivot < entry and pivot < min(left) and pivot <= min(right):
+                levels.append(pivot)
+    if not levels:
+        return None
+    return min(levels) if side == "BUY" else max(levels)
+
+
+def evaluate_trade_levels(entry_bars, setup_bars, side, entry, spread, volatility):
+    """Reject entries with poor stop geometry, excessive spread or insufficient room."""
+    result = {
+        "ok": False, "sl": None, "tp1": None, "tp2": None,
+        "opposing_level": None, "room_r": None, "spread_atr": None,
+        "stop_atr": None
+    }
+    if volatility <= 0 or len(entry_bars) < 5:
+        result["reason"] = "ATR/แท่ง M15 ไม่เพียงพอสำหรับคำนวณความเสี่ยง"
+        return result
+
+    result["spread_atr"] = spread / volatility
+    if result["spread_atr"] > MAX_SPREAD_ATR:
+        result["reason"] = f"Spread สูงเกินเกณฑ์ {MAX_SPREAD_ATR:.2f} ATR"
+        return result
+
+    recent = entry_bars[-5:]
+    buffer = 0.10 * volatility
+    if side == "BUY":
+        structural_sl = min(float(x["low"]) for x in recent) - buffer
+        atr_sl = entry - 1.20 * volatility
+        sl = min(structural_sl, atr_sl)
+        risk = entry - sl
+    else:
+        structural_sl = max(float(x["high"]) for x in recent) + buffer
+        atr_sl = entry + 1.20 * volatility
+        sl = max(structural_sl, atr_sl)
+        risk = sl - entry
+
+    if risk <= 0:
+        result["reason"] = "ระยะ Stop Loss ไม่ถูกต้อง"
+        return result
+    result["stop_atr"] = risk / volatility
+    if result["stop_atr"] > MAX_STOP_ATR:
+        result["reason"] = f"Stop Loss กว้างเกิน {MAX_STOP_ATR:.2f} ATR"
+        return result
+
+    opposing = nearest_opposing_level(setup_bars, side, entry)
+    result["opposing_level"] = opposing
+    if opposing is None:
+        result["reason"] = "ไม่พบแนวต้าน/แนวรับ H1 ที่ยืนยันแล้วเพื่อประเมินพื้นที่กำไร"
+        return result
+
+    room = opposing - entry if side == "BUY" else entry - opposing
+    room_r = room / risk if risk > 0 else 0
+    result["room_r"] = room_r
+    if room <= 0 or room_r < MIN_ROOM_TO_STRUCTURE_R:
+        result["reason"] = (
+            f"พื้นที่ถึงแนวต้าน/แนวรับถัดไปเพียง {room_r:.2f}R "
+            f"(ต้องไม่น้อยกว่า {MIN_ROOM_TO_STRUCTURE_R:.2f}R)"
+        )
+        return result
+
+    tp1_distance = 1.50 * risk
+    tp2_distance = min(2.20 * risk, 0.90 * room)
+    if tp2_distance <= tp1_distance:
+        result["reason"] = "พื้นที่ทำกำไรไม่พอสำหรับ TP1/TP2 หลังเผื่อระยะก่อนแนวต้าน/แนวรับ"
+        return result
+
+    if side == "BUY":
+        result.update({"sl": sl, "tp1": entry + tp1_distance, "tp2": entry + tp2_distance})
+    else:
+        result.update({"sl": sl, "tp1": entry - tp1_distance, "tp2": entry - tp2_distance})
+    result["ok"] = True
+    result["reason"] = None
+    return result
+
+
 def analyze(symbol, q, btc_reference=None, news_block=None):
-    """Use closed H1 candles for ICT confirmation and M15 candles for entry timing."""
+    """H4 bias -> closed H1 ICT -> closed M15 setup -> closed M5 timing -> reward-space gate."""
     trend_bars = candles(symbol, "4h")
     setup_bars = candles(symbol, "1h")
     entry_all_bars = candles(symbol, "15m", include_open=True)
     entry_bars = [b for b in entry_all_bars if not b.get("isOpen", False)]
     forming_bars = [b for b in entry_all_bars if b.get("isOpen", False)]
     forming = forming_bars[-1] if forming_bars else None
+    timing_bars = candles(symbol, "5m")
 
     trend, setup = trend_of(trend_bars), trend_of(setup_bars)
     candidate = trend if trend == setup and trend in ("BUY", "SELL") else None
-
     h1_last = setup_bars[-1]
-    m15_last, m15_prev = entry_bars[-1], entry_bars[-2]
+    m15_last = entry_bars[-1]
     m15_closes = [float(b["close"]) for b in entry_bars]
     momentum = rsi(m15_closes)
     volatility = atr(entry_bars)
@@ -207,47 +376,43 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
     ict = ict_structure(setup_bars, candidate) if candidate else {}
     ict_ok = bool(candidate and ict.get("sweep") and ict.get("displacement") and ict.get("fvg"))
     rsi_ok = (48 <= momentum <= 68) if candidate == "BUY" else ((32 <= momentum <= 52) if candidate == "SELL" else False)
+    m15_setup = m15_entry_setup(entry_bars, candidate, volatility) if candidate and volatility else {
+        "confirmed": False, "kind": None, "level": None
+    }
+    m5_ok = m5_micro_confirmation(timing_bars, candidate) if candidate and m15_setup["confirmed"] else False
 
-    last_close = float(m15_last["close"])
-    if candidate == "BUY":
-        m15_entry_confirmed = last_close > float(m15_prev["high"])
-    elif candidate == "SELL":
-        m15_entry_confirmed = last_close < float(m15_prev["low"])
-    else:
-        m15_entry_confirmed = False
+    spread = q["_ask"] - q["_bid"]
+    chase_atr = abs(q["_mid"] - float(m15_last["close"])) / volatility if volatility else None
+    spread_ok = bool(volatility and spread / volatility <= MAX_SPREAD_ATR)
+    chase_ok = bool(chase_atr is not None and chase_atr <= MAX_CHASE_ATR)
 
     side = None
     entry = sl = tp1 = tp2 = None
-    if candidate and ict_ok and m15_entry_confirmed and rsi_ok:
-        side = candidate
-        entry = q["_ask"] if side == "BUY" else q["_bid"]
-        if side == "BUY":
-            sl = min(float(m15_last["low"]), entry - 1.2 * volatility)
-            risk = entry - sl
-            if risk > 0:
-                tp1, tp2 = entry + 1.5 * risk, entry + 2.2 * risk
-            else:
-                side = None
-        else:
-            sl = max(float(m15_last["high"]), entry + 1.2 * volatility)
-            risk = sl - entry
-            if risk > 0:
-                tp1, tp2 = entry - 1.5 * risk, entry - 2.2 * risk
-            else:
-                side = None
+    geometry = {
+        "ok": False, "reason": None, "opposing_level": None,
+        "room_r": None, "spread_atr": spread / volatility if volatility else None,
+        "stop_atr": None
+    }
+    if candidate and ict_ok and m15_setup["confirmed"] and m5_ok and rsi_ok and spread_ok and chase_ok:
+        entry = q["_ask"] if candidate == "BUY" else q["_bid"]
+        geometry = evaluate_trade_levels(entry_bars, setup_bars, candidate, entry, spread, volatility)
+        if geometry["ok"]:
+            side = candidate
+            sl, tp1, tp2 = geometry["sl"], geometry["tp1"], geometry["tp2"]
 
     preview_side = None
     preview_reason = None
-    if side is None and forming is not None and candidate and ict_ok:
+    if candidate and ict_ok and rsi_ok and spread_ok and chase_ok and m15_setup["confirmed"] and not m5_ok:
+        preview_side = candidate
+        preview_reason = f"M15 ผ่าน {m15_setup['kind']} แล้ว แต่รอแท่ง M5 ปิดทะลุโครงสร้างย่อย 3 แท่งก่อน"
+    elif side is None and forming is not None and candidate and ict_ok and rsi_ok and spread_ok and chase_ok:
         live_high, live_low = float(forming["high"]), float(forming["low"])
-        live_close = float(forming["close"])
-        live_rsi = rsi(m15_closes + [live_close])
-        if candidate == "BUY" and live_high > float(m15_last["high"]) and 48 <= live_rsi <= 68:
+        if candidate == "BUY" and live_high > float(m15_last["high"]):
             preview_side = "BUY"
-            preview_reason = f"แท่ง 15M ที่กำลังก่อตัวทะลุ High ของแท่งปิดล่าสุดแล้ว แต่ยังไม่ปิดยืนยัน (RSI ระหว่างแท่ง {live_rsi:.1f})"
-        elif candidate == "SELL" and live_low < float(m15_last["low"]) and 32 <= live_rsi <= 52:
+            preview_reason = "แท่ง M15 ที่กำลังก่อตัวทะลุ High แต่ยังไม่ปิดยืนยัน"
+        elif candidate == "SELL" and live_low < float(m15_last["low"]):
             preview_side = "SELL"
-            preview_reason = f"แท่ง 15M ที่กำลังก่อตัวหลุด Low ของแท่งปิดล่าสุดแล้ว แต่ยังไม่ปิดยืนยัน (RSI ระหว่างแท่ง {live_rsi:.1f})"
+            preview_reason = "แท่ง M15 ที่กำลังก่อตัวหลุด Low แต่ยังไม่ปิดยืนยัน"
 
     reasons = []
     if trend != setup:
@@ -256,28 +421,41 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
         reasons.append("แนวโน้ม 4H/1H ยัง SIDEWAYS")
     if candidate:
         if not ict.get("sweep"):
-            reasons.append("ICT H1 Liquidity Sweep: ไม่พบการกวาด liquidity และปิดกลับในช่วง 5 แท่ง H1 ล่าสุด")
+            reasons.append("ICT H1: ไม่พบ Liquidity Sweep + Reclaim ใน 5 แท่ง H1 ล่าสุด")
         if not ict.get("displacement"):
-            reasons.append("ICT H1 Displacement: แท่ง H1 ล่าสุดไม่มี body ตามทิศทาง >= 1.2 เท่าค่าเฉลี่ย 10 แท่งก่อนหน้า")
+            reasons.append("ICT H1: Displacement ยังไม่ผ่านเกณฑ์ body >= 1.2 เท่าค่าเฉลี่ย 10 แท่งก่อนหน้า")
         if not ict.get("fvg"):
-            reasons.append("ICT H1 FVG: ไม่พบช่องว่าง 3 แท่งตามทิศทางในแท่ง H1 ล่าสุด")
-        if not m15_entry_confirmed:
-            reasons.append("M15: แท่ง 15M ที่ปิดล่าสุดยังไม่ทะลุ High/Low ของแท่งก่อนหน้าตามทิศทาง")
+            reasons.append("ICT H1: ยังไม่พบ FVG ตามทิศทางในแท่ง H1 ล่าสุด")
+        if not m15_setup["confirmed"]:
+            reasons.append("M15: ยังไม่เกิด Breakout–Retest หรือ EMA20 Pullback ที่ปิดแท่งยืนยัน")
+        if m15_setup["confirmed"] and not m5_ok:
+            reasons.append("M5: ยังไม่ปิดยืนยันทะลุโครงสร้างย่อย 3 แท่งตามทิศทาง")
         if not rsi_ok:
             reasons.append(f"RSI M15 {momentum:.1f} อยู่นอกช่วง " + ("BUY 48–68" if candidate == "BUY" else "SELL 32–52"))
+        if not spread_ok:
+            reasons.append(f"Spread/ATR M15 สูงกว่าเกณฑ์ {MAX_SPREAD_ATR:.2f}")
+        if not chase_ok:
+            reasons.append(f"ราคาวิ่งห่างจากแท่ง M15 ยืนยันแล้ว {chase_atr:.2f} ATR เกินเกณฑ์ ไม่ไล่ราคา")
+        if candidate and ict_ok and m15_setup["confirmed"] and m5_ok and rsi_ok and spread_ok and chase_ok and not geometry["ok"]:
+            reasons.append(geometry.get("reason") or "พื้นที่กำไร/Stop Loss ไม่ผ่านการประเมิน")
     if side is None and not reasons and not preview_side:
-        reasons.append("ไม่ผ่านการคำนวณความเสี่ยงหรือ Stop Loss")
+        reasons.append("ยังไม่มีจังหวะเข้าใหม่ที่ผ่านการยืนยันครบทุกชั้น")
 
     result = {
-        "symbol": symbol, "trend": trend, "setup": setup, "price": q["_mid"], "spread": q["_ask"] - q["_bid"],
+        "symbol": symbol, "trend": trend, "setup": setup, "price": q["_mid"], "spread": spread,
         "no_entry_reasons": reasons, "ict": ict, "rsi": momentum, "side": side,
         "preview_side": preview_side, "preview_reason": preview_reason,
         "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
+        "m15_setup_type": m15_setup.get("kind"), "m15_setup_level": m15_setup.get("level"),
+        "m5_confirmed": m5_ok, "spread_atr": geometry.get("spread_atr"),
+        "chase_atr": chase_atr, "opposing_level": geometry.get("opposing_level"),
+        "room_r": geometry.get("room_r"), "stop_atr": geometry.get("stop_atr"),
         "quote_time": q.get("timestamp"), "source": q.get("source", "unknown"),
         "quote_age_seconds": (now_utc() - datetime.fromisoformat(q["timestamp"].replace("Z", "+00:00"))).total_seconds(),
         "closed_bar_time": h1_last.get("time") or h1_last.get("timestamp") or h1_last.get("openTime"),
         "entry_bar_time": m15_last.get("time") or m15_last.get("timestamp") or m15_last.get("openTime"),
-        "forming_bar_time": (forming.get("time") or forming.get("timestamp") or forming.get("openTime")) if forming else None
+        "forming_bar_time": (forming.get("time") or forming.get("timestamp") or forming.get("openTime")) if forming else None,
+        "m5_bar_time": timing_bars[-1].get("time") or timing_bars[-1].get("timestamp") or timing_bars[-1].get("openTime")
     }
     if symbol == "BTCUSD" and btc_reference:
         divergence = abs(q["_mid"] - btc_reference["price"]) / btc_reference["price"] * 100
@@ -298,6 +476,7 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
         result["news_blocked"] = True
         result["no_entry_reasons"] = ["อยู่ในช่วงหลีกเลี่ยงข่าว USD ความสำคัญสูง"]
     return result
+
 
 def load_state():
     try:
@@ -325,7 +504,7 @@ def fmt(value):
 def plan_direction(plan):
     return plan["side"]
 
-def monitor_plan(plan, q, now, trade_history):
+def monitor_plan(plan, q, now, trade_history, allow_new_entries=True):
     """Return alert lines and whether the plan changed/closed. Stops take priority on gaps."""
     alerts = []
     side = plan["side"]
@@ -337,6 +516,9 @@ def monitor_plan(plan, q, now, trade_history):
         if now > parse_time(plan["expires_at"]):
             plan["status"] = "EXPIRED"
             alerts.append(f"⌛ {plan['symbol']} แผนรอเข้าหมดอายุ ยังไม่เข้าเทรด")
+            return alerts
+        # News blackout pauses pending entries; already-active plans still retain SL/TP monitoring.
+        if not allow_new_entries:
             return alerts
         touched = price_for_entry <= plan["entry"] if side == "BUY" else price_for_entry >= plan["entry"]
         if touched:
@@ -395,8 +577,8 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
     lines = [
         "🛡️ MARKET GUARD — รอบตรวจตลาด",
         f"เวลา: {local:%d/%m/%Y %H:%M} (เวลาไทย)",
-        "สินทรัพย์: XAUUSD, BTCUSD | ตั้งตรวจทุก 1 ชั่วโมง",
-        "กรอบ: 4H ทิศทางใหญ่ | H1 ตรวจ ICT จากแท่งปิด | M15 ตรวจโครงสร้างและยืนยันจุดเข้า",
+        "สินทรัพย์: XAUUSD, BTCUSD | ตรวจ 4H / H1 / M15 / M5 จากแท่งปิด",
+        "กรอบ: H4 ทิศทาง | H1 ICT | M15 Breakout–Retest/Pullback | M5 ยืนยันจังหวะสุดท้าย",
         "ราคา XAUUSD/BTCUSD อ้างอิง Biquote; BTC มีตัวเทียบ BTCUSDT Spot จาก Binance",
         "ราคาอาจต่างจาก Wisdom MT5 CFD และไม่ใช่ราคา execution ของบัญชีคุณ",
         ""
@@ -442,18 +624,22 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
         if r.get("crosscheck_unavailable"):
             lines.append("⛔ ตรวจสอบราคา BTC จากแหล่งที่สองไม่ได้ — งดเปิดแผนใหม่")
             r["no_entry_reasons"] = ["แหล่งตรวจสอบ BTC อิสระ (Binance) ใช้งานไม่ได้ จึงไม่ยืนยันความถูกต้องของราคา"]
+        if r.get("m15_setup_type"):
+            lines.append(f"M15 setup: {r['m15_setup_type']} | M5 micro-confirm: {'ผ่าน' if r.get('m5_confirmed') else 'รอ/ไม่ผ่าน'}")
+        if r.get("room_r") is not None:
+            lines.append(f"พื้นที่ถึงแนวต้าน/แนวรับ H1: {r['room_r']:.2f}R | ระยะ SL: {r.get('stop_atr'):.2f} ATR | Spread: {r.get('spread_atr'):.3f} ATR")
         if r.get("news_blocked"):
-            lines.append("⛔ ใกล้ข่าว USD สำคัญ — งดสร้างแผนใหม่ในรอบนี้")
+            lines.append("⛔ อยู่ในช่วงงดสร้าง/เปิดแผนใหม่ตามกฎข่าว USD — ยังติดตาม SL/TP ของแผนที่ Active")
         if r["side"]:
             lines += [
-                "🟢 เข้าได้ตามเงื่อนไขระบบ (CONFIRMED) — 4H/H1 สอดคล้อง, ICT H1 ผ่าน และแท่ง M15 ปิดยืนยันจุดเข้าแล้ว",
+                "🟢 CONFIRMED — H4/H1 สอดคล้อง, ICT H1 ผ่าน, M15 ผ่าน Retest/Pullback, M5 ปิดยืนยัน และมีพื้นที่กำไรถึงโครงสร้างถัดไป",
                 f"แผนใหม่ที่ต้องเฝ้าดู: {r['side']}",
                 f"Entry: {fmt(r['entry'])} | SL: {fmt(r['sl'])}",
                 f"TP1: {fmt(r['tp1'])} | TP2: {fmt(r['tp2'])}",
                 "สถานะเริ่มต้น: PENDING — ยังไม่ถือว่าเข้าออเดอร์"
             ]
         elif r.get("preview_side"):
-            lines.append(f"🟡 รอแท่ง M15 ปิด (WAIT FOR CLOSE) — พบเค้าจุดเข้า {r['preview_side']} แต่ยังยืนยันไม่ได้")
+            lines.append(f"🟡 WAIT — พบเค้าจังหวะ {r['preview_side']} แต่ยังขาดการยืนยัน M5 หรือแท่ง M15 ปิด")
             lines.append(f"เหตุผล: {r.get('preview_reason')}")
             lines.append("ให้รอแท่ง M15 ปิดก่อน จึงจะยืนยันจุดเข้าได้")
         else:
@@ -549,19 +735,23 @@ def main():
         blocked_event = None
         calendar_error = f"{type(exc).__name__}: {exc}"
 
+    # Preserve the existing -15m/+30m high-impact USD blackout. If the calendar
+    # cannot be verified, fail closed for new/pending entries rather than guess.
+    news_block = blocked_event is not None or calendar_error is not None
+    if calendar_error:
+        alerts.append("🛑 ตรวจปฏิทินข่าว USD ไม่สำเร็จ — ระงับแผนเข้าใหม่ชั่วคราวเพื่อความปลอดภัย")
+    elif blocked_event:
+        alerts.append(f"📰 ใกล้ข่าว USD สำคัญ: {blocked_event['name']} เวลา {blocked_event['time'].astimezone(BANGKOK):%H:%M} น. — งดแผนเข้าใหม่")
+
     for symbol, plan in list(state["plans"].items()):
         if plan["status"] not in ("PENDING", "ACTIVE", "TP1_HIT"):
             continue
         try:
             q = quote(symbol)
             quotes[symbol] = q
-            alerts.extend(monitor_plan(plan, q, now, state["trade_history"]))
+            alerts.extend(monitor_plan(plan, q, now, state["trade_history"], allow_new_entries=not news_block))
         except Exception as exc:
             errors.append(f"{symbol} ติดตามแผนเดิมไม่ได้: {type(exc).__name__}: {exc}")
-
-    news_block = blocked_event is not None
-    if news_block:
-        alerts.append(f"📰 ใกล้ข่าว USD สำคัญ: {blocked_event['name']} เวลา {blocked_event['time'].astimezone(BANGKOK):%H:%M} น. — งดสร้างแผนใหม่")
 
     for symbol in SYMBOLS:
         try:
