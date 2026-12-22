@@ -17,7 +17,7 @@ Treat the Webhook URL like a password. Never paste it into chat or commit it to 
 - The 09:37 ICT check remains an explicit schedule; 13:00 and 17:00 are included in the five-minute cycle.
 - Discord receives only newly confirmed entry setups and plan-state events (Entry observed, TP1, TP2, SL, expiry). WAIT/REJECTED scans do not generate routine messages.
 - A notification record is written to `state/active_plans.json` only after Discord accepts the message. It stores the event key, sent time, delivery response and signal details to reduce duplicate alerts and preserve an audit trail.
-- Push events run syntax and unit tests only; they do not send market reports. Manual workflow dispatch remains available.
+- Push events run syntax and unit tests only; they do not send market reports. Manual dispatch is also restricted by the same weekday 09:00-17:55 ICT guard.
 - GitHub Actions cron is best-effort and may be delayed or skipped. Five-minute checks are not a guaranteed real-time or broker-side monitor.
 
 ## Strategy baseline
