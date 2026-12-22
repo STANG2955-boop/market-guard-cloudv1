@@ -71,6 +71,17 @@ class ProfitSpaceTests(unittest.TestCase):
         self.assertIn("Spread สูง", result["reason"])
 
 
+class MonitoringWindowTests(unittest.TestCase):
+    def test_weekday_daytime_window_in_bangkok(self):
+        self.assertTrue(main.is_monitoring_window(datetime(2026, 12, 22, 2, 0, tzinfo=timezone.utc)))  # 09:00 ICT
+        self.assertTrue(main.is_monitoring_window(datetime(2026, 12, 22, 10, 55, tzinfo=timezone.utc)))  # 17:55 ICT
+        self.assertFalse(main.is_monitoring_window(datetime(2026, 12, 22, 1, 59, tzinfo=timezone.utc)))  # 08:59 ICT
+        self.assertFalse(main.is_monitoring_window(datetime(2026, 12, 22, 10, 56, tzinfo=timezone.utc)))  # 17:56 ICT
+
+    def test_weekends_are_not_monitoring_days(self):
+        self.assertFalse(main.is_monitoring_window(datetime(2026, 12, 26, 3, 0, tzinfo=timezone.utc)))  # Saturday ICT
+
+
 class NewsGuardTests(unittest.TestCase):
     def test_existing_news_quiet_window_boundaries_are_unchanged(self):
         now = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
