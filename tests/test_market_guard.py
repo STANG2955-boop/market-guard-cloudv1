@@ -171,5 +171,53 @@ class NotificationHistoryTests(unittest.TestCase):
         self.assertEqual(first, main.signal_alert_key(event["result"]))
 
 
+class ScanCheckpointTests(unittest.TestCase):
+    def test_checkpoint_persists_once_per_half_hour_and_keeps_wait_reasons(self):
+        state = {}
+        first = datetime(2026, 12, 23, 2, 5, tzinfo=timezone.utc)  # 09:05 ICT
+        result = {
+            "symbol": "XAUUSD", "side": None, "price": 3600.5,
+            "trend": "BUY", "setup": "SIDEWAYS", "rsi": 51.0,
+            "no_entry_reasons": ["H4/H1 ยังไม่สอดคล้อง"],
+        }
+        with patch("main.save_state") as saver:
+            self.assertTrue(main.record_scan_checkpoint(state, [result], [], first))
+            self.assertFalse(main.record_scan_checkpoint(
+                state, [dict(result, price=3601.0)], [], first + timedelta(minutes=10)
+            ))
+            self.assertTrue(main.record_scan_checkpoint(
+                state, [dict(result, price=3602.0)], [], first + timedelta(minutes=30)
+            ))
+
+        self.assertEqual(saver.call_count, 2)
+        self.assertEqual(state["last_scan_checkpoint"], "2026-12-23 09:30")
+        self.assertEqual(state["last_scan_summary"][0]["status"], "WAIT")
+        self.assertIn("H4/H1", state["last_scan_summary"][0]["reasons"][0])
+
+    def test_checkpoint_records_data_errors_without_faking_a_signal(self):
+        state = {}
+        now = datetime(2026, 12, 23, 3, 0, tzinfo=timezone.utc)
+        result = {"symbol": "BTCUSD", "data_error": "quote stale"}
+        with patch("main.save_state") as saver:
+            saved = main.record_scan_checkpoint(state, [result], ["BTCUSD: quote stale"], now)
+        self.assertTrue(saved)
+        saver.assert_called_once_with(state)
+        self.assertEqual(state["last_scan_summary"][0]["status"], "DATA_ERROR")
+        self.assertEqual(state["last_scan_summary"][0]["reason"], "quote stale")
+        self.assertEqual(state["last_scan_errors"], ["BTCUSD: quote stale"])
+
+
+class DiscordSmokeTestTests(unittest.TestCase):
+    def test_discord_smoke_test_uses_transport_without_creating_trade_state(self):
+        with patch("main.now_utc", return_value=datetime(2026, 12, 23, 11, 0, tzinfo=timezone.utc)):
+            with patch("main.send_discord", return_value={"http_statuses": [204], "chunks_sent": 1}) as sender:
+                main.discord_smoke_test()
+        sender.assert_called_once()
+        message = sender.call_args.args[0]
+        self.assertIn("ทดสอบระบบส่ง Discord", message)
+        self.assertIn("ไม่ใช่สัญญาณเข้าเทรด", message)
+        self.assertNotIn("Entry:", message)
+
+
 if __name__ == "__main__":
     unittest.main()
