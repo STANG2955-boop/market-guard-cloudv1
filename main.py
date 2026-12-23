@@ -518,6 +518,49 @@ def save_state(state):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
+
+def record_scan_checkpoint(state, results, errors, now):
+    """Persist one diagnostic snapshot per half-hour without committing every 5-minute scan."""
+    local = now.astimezone(BANGKOK)
+    checkpoint = local.strftime("%Y-%m-%d %H:") + ("30" if local.minute >= 30 else "00")
+    summary = []
+
+    for result in results:
+        if result.get("data_error"):
+            summary.append({
+                "symbol": result.get("symbol"),
+                "status": "DATA_ERROR",
+                "reason": result["data_error"],
+            })
+            continue
+
+        reasons = list(result.get("no_entry_reasons") or [])
+        if result.get("preview_reason"):
+            reasons.append(result["preview_reason"])
+        summary.append({
+            "symbol": result.get("symbol"),
+            "status": "CONFIRMED" if result.get("side") else "WAIT",
+            "price": result.get("price"),
+            "trend_4h": result.get("trend"),
+            "trend_h1": result.get("setup"),
+            "rsi_m15": result.get("rsi"),
+            "reasons": reasons[:6],
+        })
+
+    # Keep the latest view in memory for this run. Write a repository checkpoint
+    # only once per half-hour to avoid a commit on every scheduled scan.
+    state["last_scan_summary"] = summary
+    state["last_scan_errors"] = list(errors[-20:])
+    if state.get("last_scan_checkpoint") == checkpoint:
+        return False
+
+    state["last_run"] = now.isoformat()
+    state["last_scan_checkpoint"] = checkpoint
+    save_state(state)
+    print(f"SCAN CHECKPOINT SAVED: {checkpoint} Asia/Bangkok")
+    return True
+
+
 def parse_time(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
@@ -962,9 +1005,58 @@ def main():
         print(f"Notification delivery accepted by Discord: {dispatched['delivery']}")
     else:
         print("No confirmed entry or plan event this scan; Discord notification intentionally suppressed.")
+
+    # Diagnostics stay in GitHub Actions logs; they do not create WAIT/REJECTED Discord spam.
+    print("SCAN DIAGNOSTICS:")
+    for result in results:
+        symbol = result.get("symbol", "UNKNOWN")
+        if result.get("data_error"):
+            print(f"  {symbol}: DATA_ERROR — {result['data_error']}")
+            continue
+        print(
+            f"  {symbol}: price={fmt(result.get('price'))} | "
+            f"H4={result.get('trend')} | H1={result.get('setup')} | "
+            f"RSI-M15={result.get('rsi')}"
+        )
+        if result.get("side"):
+            print(f"    CONFIRMED {result['side']}")
+        else:
+            for reason in result.get("no_entry_reasons", []):
+                print(f"    WAIT: {reason}")
+            if result.get("preview_reason"):
+                print(f"    PREVIEW: {result['preview_reason']}")
+
     if errors:
         for error in errors:
             print(f"MONITORING DATA WARNING (no signal sent): {error}")
 
+    record_scan_checkpoint(state, results, errors, now)
+
+
+def discord_smoke_test():
+    """Send one explicit transport test; this does not create a trade signal or alter trade history."""
+    local = now_utc().astimezone(BANGKOK)
+    message = (
+        "🧪 MARKET GUARD — ทดสอบระบบส่ง Discord\n"
+        f"เวลา: {local:%d/%m/%Y %H:%M:%S} (เวลาไทย)\n"
+        "ผลทดสอบ: กำลังตรวจการเชื่อมต่อ Discord Webhook เท่านั้น\n"
+        "นี่ไม่ใช่สัญญาณเข้าเทรด และไม่มีการเปิดออเดอร์ใด ๆ"
+    )
+    delivery = send_discord(message)
+    print(f"DISCORD SMOKE TEST ACCEPTED: {delivery}")
+
+
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Market Guard chart monitor")
+    parser.add_argument(
+        "--discord-smoke-test",
+        action="store_true",
+        help="Send one clearly labeled Discord transport test without scanning or trading",
+    )
+    args = parser.parse_args()
+    if args.discord_smoke_test:
+        discord_smoke_test()
+    else:
+        main()
