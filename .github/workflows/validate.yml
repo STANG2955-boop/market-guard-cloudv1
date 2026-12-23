@@ -1,5 +1,5 @@
 name: Market Guard Code Validation
-run-name: Market Guard code validation (push)
+run-name: Market Guard code validation (${{ github.event_name }})
 
 on:
   push:
@@ -7,6 +7,13 @@ on:
       - "main.py"
       - "tests/**"
       - ".github/workflows/**"
+  workflow_dispatch:
+    inputs:
+      test_discord:
+        description: Send one clearly labeled Discord Webhook test (no market scan)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,3 +36,8 @@ jobs:
         run: python -m py_compile main.py
       - name: Run Market Guard unit tests
         run: python -m unittest discover -s tests -v
+      - name: Send one Discord transport test (no trade signal)
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.test_discord == true) || contains(github.event.head_commit.message, '[discord-smoke-test]') }}
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python main.py --discord-smoke-test
