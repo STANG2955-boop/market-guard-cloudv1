@@ -8,7 +8,7 @@ Python-based XAUUSD/BTCUSD analysis and Discord alerts. No broker orders are sen
 3. Copy the Webhook URL.
 4. In GitHub, open **Settings -> Secrets and variables -> Actions -> New repository secret**.
 5. Set the name to `DISCORD_WEBHOOK_URL` and paste the URL as the secret value.
-6. Open **Actions -> Market Guard M15 Entry + H1 ICT Monitor -> Run workflow** to test delivery.
+6. To test delivery manually, open **Actions -> Market Guard Code Validation -> Run workflow**, enable `test_discord`, then run it. This sends one clearly labeled transport test only; it does not scan the market or create a trade plan.
 
 Treat the Webhook URL like a password. Never paste it into chat or commit it to code. If exposed, rotate it in Discord and update the GitHub secret.
 
