@@ -1091,7 +1091,46 @@ def main():
         print(dispatched["message"])
         print(f"Notification delivery accepted by Discord: {dispatched['delivery']}")
     else:
-        print("No confirmed entry or plan event this analysis cycle; Discord notification suppressed.")
+        # User requirement: never stay silent when no setup is confirmed.
+        # Send one concise status report per full analysis cycle, with live quotes
+        # and explicit reasons/data errors; never invent an entry/SL/TP.
+        status_lines = [
+            "🛡️ MARKET GUARD — NO ENTRY / WAIT",
+            f"เวลา: {now.astimezone(BANGKOK):%d/%m/%Y %H:%M:%S} (เวลาไทย)",
+            "วิเคราะห์ H4 / H1 / M15 / M5 | XAUUSD / BTCUSD",
+            ""
+        ]
+        for item in results:
+            symbol = item.get("symbol", "UNKNOWN")
+            if item.get("data_error"):
+                status_lines.append(f"⚠️ {symbol}: อ่านข้อมูลไม่สำเร็จ — {item['data_error']}")
+                continue
+            status_lines.append(
+                f"• {symbol} ราคา {fmt(item.get('price'))} | "
+                f"H4 {item.get('trend') or '-'} | H1 {item.get('setup') or '-'} | "
+                f"RSI M15 {fmt(item.get('rsi'))}"
+            )
+            reasons = item.get("no_entry_reasons") or []
+            if item.get("source_conflict"):
+                reasons = reasons + ["ข้อมูลราคาอ้างอิงไม่พร้อม/ไม่ตรงกัน จึงไม่อนุญาตให้สร้างแผน"]
+            if item.get("news_blocked"):
+                reasons = reasons or ["งดแผนใหม่ตามตัวกรองข่าว USD"]
+            if not reasons and not item.get("side"):
+                reasons = ["เงื่อนไขยืนยัน Entry ยังไม่ครบ (ICT + M15 setup + M5 confirmation + risk/reward)"]
+            for reason in reasons:
+                status_lines.append(f"  WAIT: {reason}")
+        if errors:
+            status_lines.extend(["", "⚠️ ข้อผิดพลาด/ข้อจำกัดข้อมูล:"])
+            status_lines.extend(f"• {error}" for error in errors)
+        status_lines.extend([
+            "",
+            "สถานะ: ยังไม่มีแผนใหม่ที่ผ่านการยืนยัน — ไม่ส่ง BUY/SELL ปลอม",
+            "นี่คือการแจ้งสถานะ ไม่ใช่คำสั่งซื้อขายอัตโนมัติ"
+        ])
+        status_message = "\\n".join(status_lines)
+        delivery = send_discord(status_message)
+        print(status_message)
+        print(f"NO-ENTRY STATUS accepted by Discord: {delivery}")
 
     print("SCAN DIAGNOSTICS:")
     for result in results:
