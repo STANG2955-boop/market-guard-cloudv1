@@ -760,7 +760,7 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
     local_day = local.strftime("%Y-%m-%d")
     lines += [
         "",
-        f"แผนใหม่วันนี้: {state['daily_counts'].get(local_day, 0)}/{MAX_NEW_PLANS_PER_DAY}",
+        f"แผนใหม่วันนี้: {state['daily_counts'].get(local_day, 0)} (จำกัดครั้งละหนึ่งแผน; ไม่มีเพดานรายวัน)",
         "ความเสี่ยงสูงสุดที่ตั้งไว้: 1% ของ Equity ต่อแผน (ยังไม่คำนวณ lot)",
         "ต้องคำนวณ lot ด้วย Equity, contract size, tick value และข้อกำหนดจริงของ Wisdom MT5 ก่อนเข้า",
         "การแตะระดับจาก feed นี้เป็นการแจ้งเตือนเท่านั้น ไม่ยืนยันว่าออเดอร์จริงถูกเปิด/ปิด",
@@ -956,16 +956,12 @@ def main():
     cooldown_until = parse_time(state["cooldown_until"]) if state.get("cooldown_until") else None
     if cooldown_until and now < cooldown_until:
         print(f"CYCLE: cooldown until {cooldown_until.isoformat()}; no new analysis.")
-        state["last_run"] = now.isoformat()
-        save_state(state)
         return
     if cooldown_until and now >= cooldown_until:
         state["cooldown_until"] = None
 
     if not is_entry_window(now):
         print("ENTRY WINDOW CLOSED: 17:00 Bangkok cutoff; monitoring only, no new plans.")
-        state["last_run"] = now.isoformat()
-        save_state(state)
         return
 
     # Workflow heartbeat is every five minutes. Full multi-timeframe analysis
