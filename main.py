@@ -28,6 +28,12 @@ def is_entry_window(now):
     return local.weekday() < 5 and (9 * 60) <= minute_of_day < (17 * 60)
 
 
+def is_final_status_slot(now):
+    """Allow one delayed-tolerant 17:00 market summary, but never a new plan."""
+    local = now.astimezone(BANGKOK)
+    return local.weekday() < 5 and local.hour == 17 and local.minute < 15
+
+
 def is_monitoring_window(now):
     """Compatibility helper: the entry window, not the plan-monitoring window."""
     return is_entry_window(now)
@@ -1004,8 +1010,9 @@ def main():
         state["cooldown_until"] = None
         cooldown_just_finished = True
 
-    if not is_entry_window(now):
-        print("ENTRY WINDOW CLOSED: 17:00 Bangkok cutoff; monitoring only, no new plans.")
+    final_status_only = is_final_status_slot(now)
+    if not is_entry_window(now) and not final_status_only:
+        print("ENTRY WINDOW CLOSED: outside weekday analysis window; monitoring only, no new plans.")
         print(f"CYCLE END: elapsed={(time.monotonic() - cycle_started) * 1000:.1f} ms")
         return
 
@@ -1086,8 +1093,19 @@ def main():
                     "ตรวจสอบปฏิทินข่าว USD ไม่ได้ จึงระงับแผนใหม่แบบ fail-closed"
                 ]
 
+            if final_status_only:
+                # The 17:00 cycle is a final market-status report only.
+                # Never create a fresh trade plan at/after the entry cutoff.
+                result["side"] = None
+                result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
+                result["preview_side"] = None
+                result["preview_reason"] = None
+                result["no_entry_reasons"] = [
+                    "รอบ 17:00 เป็นรายงานสรุปตลาดเท่านั้น — ปิดช่วงสร้างแผนใหม่แล้ว"
+                ]
+
             results.append(result)
-            if result.get("side") and not news_block:
+            if result.get("side") and not news_block and not final_status_only:
                 # Global single-plan lock: only one XAUUSD/BTCUSD plan at a time.
                 alert_key = signal_alert_key(result)
                 if alert_key not in notified_keys:

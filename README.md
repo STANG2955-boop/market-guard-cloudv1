@@ -14,11 +14,11 @@ Treat the Webhook URL like a password. Never paste it into chat or commit it to 
 
 ## Schedule and notification behavior
 - One primary runtime is invoked every 5 minutes, all week. The five-minute heartbeat checks fresh quotes and the independent M5 trend when no plan is open.
-- Full H4/H1/M15 setup analysis runs on 15-minute boundaries, Monday-Friday from 09:00 until before 17:00 Asia/Bangkok (UTC+7). No new plans are created at or after 17:00 or on weekends.
+- Full H4/H1/M15 setup analysis runs on 15-minute boundaries, Monday-Friday from 09:00 until before 17:00 Asia/Bangkok (UTC+7). A final status-only summary is allowed in the 17:00-17:14 slot to tolerate delayed Actions starts; it can never create a new plan. No new plans are created at or after 17:00 or on weekends.
 - Only one XAUUSD/BTCUSD plan may be open at a time. While a plan is PENDING, ACTIVE or TP1_HIT, new chart analysis is paused and the existing plan is monitored every 5 minutes.
 - Existing plans continue to be monitored after 17:00 and on weekends until terminal status. A pending plan created before 17:00 may still activate after-hours, subject to the USD news guard; no new plan is created.
 - After all plans reach a terminal status, the workflow waits 15 full minutes before allowing the next analysis cycle.
-- Discord receives only newly confirmed entry setups and plan-state events (Entry observed, TP1, TP2, SL, expiry). WAIT/REJECTED scans do not generate routine messages.
+- Discord receives newly confirmed entry setups and plan-state events (Entry observed, TP1, TP2, SL, expiry), plus one NO ENTRY/WAIT report per full analysis cycle with the latest available quote and reasons. The 17:00 final cycle is status-only.
 - A notification record is written to `state/active_plans.json` only after Discord accepts the message. Delivery logs include HTTP status and measured Discord transport latency.
 - Push events run syntax and unit tests only; they do not send market reports. Manual dispatch follows the same entry-window and plan-monitoring rules.
 - GitHub Actions cron is best-effort and may be delayed or skipped. Five-minute checks are not guaranteed real-time or broker-side protection.
