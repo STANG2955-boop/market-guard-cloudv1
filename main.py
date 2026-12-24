@@ -824,7 +824,7 @@ def build_event_message(alerts, new_signals, now, new_limit_ideas=None):
     for event in new_signals:
         r = event["result"]
         lines.extend([
-            f"🟢 {r['symbol']} {r['side']} — CONFIRMED ENTRY SETUP",
+            f"🟢 {r['symbol']} {r['side']} — REAL-TIME CONFIRMED ENTRY",
             f"รูปแบบ M15: {r.get('m15_setup_type') or '-'} | M5 ยืนยัน: {'ผ่าน' if r.get('m5_confirmed') else 'ไม่ผ่าน'}",
             f"ราคาอ้างอิง: {fmt(r.get('price'))} | Spread: {fmt(r.get('spread'))}",
             f"Entry: {fmt(r.get('entry'))} | SL: {fmt(r.get('sl'))}",
