@@ -34,8 +34,20 @@ def is_monitoring_window(now):
 
 
 def is_analysis_cycle(now):
-    """Full chart analysis is evaluated on 15-minute boundaries."""
+    """Return true on a 15-minute boundary (kept for compatibility/tests)."""
     return now.astimezone(BANGKOK).minute % 15 == 0
+
+
+def analysis_slot_key(now):
+    """Identify the current 15-minute slot in Bangkok time."""
+    local = now.astimezone(BANGKOK)
+    slot = local.replace(minute=(local.minute // 15) * 15, second=0, microsecond=0)
+    return slot.strftime("%Y-%m-%d %H:%M")
+
+
+def should_run_analysis(now, last_analysis_slot):
+    """Run once per slot, even if GitHub Actions starts late within that slot."""
+    return last_analysis_slot != analysis_slot_key(now)
 
 
 def now_utc():
@@ -824,7 +836,7 @@ def split_discord_message(message, limit=1900):
 
 
 def send_discord(message):
-    webhook_url = os.environ.get("DISCORD_WEBHOOK_URL")
+    webhook_url = (os.environ.get("DISCORD_WEBHOOK_URL") or "").strip()
     if not webhook_url:
         raise DataError("ยังไม่ได้ตั้ง DISCORD_WEBHOOK_URL ใน GitHub Actions Secrets")
     if not webhook_url.startswith("https://discord.com/api/webhooks/") and not webhook_url.startswith("https://discordapp.com/api/webhooks/"):
@@ -837,15 +849,30 @@ def send_discord(message):
             webhook_url, data=body,
             headers={"Content-Type": "application/json", "User-Agent": "MarketGuard/2.0"}
         )
-        try:
-            with urllib.request.urlopen(req, timeout=20) as response:
-                if response.status not in (200, 204):
-                    raise DataError(f"Discord ส่งข้อความไม่สำเร็จ (HTTP {response.status})")
-                http_statuses.append(response.status)
-        except urllib.error.HTTPError as exc:
-            # Do not print the webhook URL; it is a credential.
-            detail = exc.read().decode("utf-8", errors="replace")[:500]
-            raise DataError(f"Discord ส่งข้อความไม่สำเร็จ (HTTP {exc.code}): {detail}") from None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=20) as response:
+                    if response.status not in (200, 204):
+                        raise DataError(f"Discord ส่งข้อความไม่สำเร็จ (HTTP {response.status})")
+                    http_statuses.append(response.status)
+                break
+            except urllib.error.HTTPError as exc:
+                # Retry only explicit rate-limit/server responses. Never log the webhook URL.
+                detail = exc.read().decode("utf-8", errors="replace")[:300]
+                retryable = exc.code == 429 or exc.code in (500, 502, 503, 504)
+                if retryable and attempt < 2:
+                    retry_after = exc.headers.get("Retry-After", "")
+                    try:
+                        delay = min(max(float(retry_after), 1.0), 5.0) if retry_after else 1.0 + attempt
+                    except ValueError:
+                        delay = 1.0 + attempt
+                    time.sleep(delay)
+                    continue
+                raise DataError(f"Discord ส่งข้อความไม่สำเร็จ (HTTP {exc.code}): {detail}") from None
+            except (urllib.error.URLError, TimeoutError) as exc:
+                # Do not blindly retry ambiguous network failures: Discord may already
+                # have accepted the message, and retrying could create duplicate alerts.
+                raise DataError(f"เชื่อมต่อ Discord ไม่สำเร็จ: {type(exc).__name__}") from None
     return {"http_statuses": http_statuses, "chunks_sent": len(http_statuses), "latency_ms": round((time.monotonic() - delivery_started) * 1000, 1)}
 
 
@@ -985,11 +1012,9 @@ def main():
     # Workflow heartbeat is every five minutes. Full multi-timeframe analysis
     # runs once per 15-minute boundary to avoid duplicate M15 decisions.
     slot = local.replace(minute=(local.minute // 15) * 15, second=0, microsecond=0)
-    slot_key = slot.strftime("%Y-%m-%d %H:%M")
-    if (not cooldown_just_finished) and (
-        not is_analysis_cycle(now) or state.get("last_analysis_slot") == slot_key
-    ):
-        next_slot = slot if local.minute % 15 == 0 else slot + timedelta(minutes=15)
+    slot_key = analysis_slot_key(now)
+    if (not cooldown_just_finished) and not should_run_analysis(now, state.get("last_analysis_slot")):
+        next_slot = slot + timedelta(minutes=15)
         print("5-MINUTE SCAN: quote freshness and independent M5 trend check.")
         for symbol in SYMBOLS:
             try:
@@ -1127,10 +1152,15 @@ def main():
             "สถานะ: ยังไม่มีแผนใหม่ที่ผ่านการยืนยัน — ไม่ส่ง BUY/SELL ปลอม",
             "นี่คือการแจ้งสถานะ ไม่ใช่คำสั่งซื้อขายอัตโนมัติ"
         ])
-        status_message = "\\n".join(status_lines)
-        delivery = send_discord(status_message)
-        print(status_message)
-        print(f"NO-ENTRY STATUS accepted by Discord: {delivery}")
+        status_message = "\n".join(status_lines)
+        try:
+            delivery = send_discord(status_message)
+            print(status_message)
+            print(f"NO-ENTRY STATUS accepted by Discord: {delivery}")
+        except Exception as exc:
+            # A failed WAIT report must not prevent the scan checkpoint/idempotency
+            # state from being saved at the end of this cycle.
+            print(f"NO-ENTRY STATUS DELIVERY FAILED: {type(exc).__name__}: {exc}")
 
     print("SCAN DIAGNOSTICS:")
     for result in results:
