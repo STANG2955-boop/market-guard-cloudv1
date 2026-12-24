@@ -928,13 +928,22 @@ def main():
         if plan.get("status") in ("PENDING", "ACTIVE", "TP1_HIT")
     }
     if active_before:
+        pending_entry_allowed = True
+        if any(plan.get("status") == "PENDING" for plan in active_before.values()):
+            try:
+                _, pending_block = upcoming_us_events(now)
+                pending_entry_allowed = pending_block is None
+            except Exception as exc:
+                pending_entry_allowed = False
+                errors.append(f"Pending-entry news guard unavailable: {type(exc).__name__}: {exc}")
+
         for symbol, plan in active_before.items():
             try:
                 q = quote(symbol)
                 plan_alerts = monitor_plan(
                     plan, q, now, state["trade_history"],
-                    # A pending plan created before 17:00 remains valid and is monitored to terminal state.
-                    allow_new_entries=True
+                    # Existing pending plans remain eligible after 17:00, but news protection stays active.
+                    allow_new_entries=(pending_entry_allowed if plan.get("status") == "PENDING" else True)
                 )
                 alerts.extend(plan_alerts)
             except Exception as exc:
