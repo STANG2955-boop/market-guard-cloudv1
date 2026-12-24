@@ -19,7 +19,7 @@ jobs:
   market-guard:
     name: Monitor plans and run eligible analysis cycle
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
