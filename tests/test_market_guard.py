@@ -86,6 +86,12 @@ class MonitoringWindowTests(unittest.TestCase):
         self.assertTrue(main.is_analysis_cycle(datetime(2026, 12, 22, 2, 30, tzinfo=timezone.utc)))
         self.assertFalse(main.is_analysis_cycle(datetime(2026, 12, 22, 2, 10, tzinfo=timezone.utc)))
 
+    def test_late_workflow_run_still_analyzes_current_unprocessed_slot(self):
+        late_in_slot = datetime(2026, 12, 22, 2, 20, tzinfo=timezone.utc)
+        self.assertTrue(main.should_run_analysis(late_in_slot, None))
+        self.assertTrue(main.should_run_analysis(late_in_slot, "2026-12-22 09:00"))
+        self.assertFalse(main.should_run_analysis(late_in_slot, "2026-12-22 09:15"))
+
 
 class NewsGuardTests(unittest.TestCase):
     def test_existing_news_quiet_window_boundaries_are_unchanged(self):
