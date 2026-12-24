@@ -72,14 +72,19 @@ class ProfitSpaceTests(unittest.TestCase):
 
 
 class MonitoringWindowTests(unittest.TestCase):
-    def test_weekday_daytime_window_in_bangkok(self):
-        self.assertTrue(main.is_monitoring_window(datetime(2026, 12, 22, 2, 0, tzinfo=timezone.utc)))  # 09:00 ICT
-        self.assertTrue(main.is_monitoring_window(datetime(2026, 12, 22, 10, 55, tzinfo=timezone.utc)))  # 17:55 ICT
-        self.assertFalse(main.is_monitoring_window(datetime(2026, 12, 22, 1, 59, tzinfo=timezone.utc)))  # 08:59 ICT
-        self.assertFalse(main.is_monitoring_window(datetime(2026, 12, 22, 10, 56, tzinfo=timezone.utc)))  # 17:56 ICT
+    def test_weekday_entry_window_is_0900_to_before_1700_bangkok(self):
+        self.assertTrue(main.is_entry_window(datetime(2026, 12, 22, 2, 0, tzinfo=timezone.utc)))  # 09:00 ICT
+        self.assertTrue(main.is_entry_window(datetime(2026, 12, 22, 9, 55, tzinfo=timezone.utc)))  # 16:55 ICT
+        self.assertFalse(main.is_entry_window(datetime(2026, 12, 22, 1, 59, tzinfo=timezone.utc)))  # 08:59 ICT
+        self.assertFalse(main.is_entry_window(datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)))  # 17:00 ICT
 
-    def test_weekends_are_not_monitoring_days(self):
-        self.assertFalse(main.is_monitoring_window(datetime(2026, 12, 26, 3, 0, tzinfo=timezone.utc)))  # Saturday ICT
+    def test_weekends_are_not_entry_days(self):
+        self.assertFalse(main.is_entry_window(datetime(2026, 12, 26, 3, 0, tzinfo=timezone.utc)))  # Saturday ICT
+
+    def test_full_analysis_uses_15_minute_boundaries(self):
+        self.assertTrue(main.is_analysis_cycle(datetime(2026, 12, 22, 2, 15, tzinfo=timezone.utc)))
+        self.assertTrue(main.is_analysis_cycle(datetime(2026, 12, 22, 2, 30, tzinfo=timezone.utc)))
+        self.assertFalse(main.is_analysis_cycle(datetime(2026, 12, 22, 2, 10, tzinfo=timezone.utc)))
 
 
 class NewsGuardTests(unittest.TestCase):
@@ -221,3 +226,43 @@ class DiscordSmokeTestTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class CycleOrchestrationTests(unittest.TestCase):
+    def test_active_plan_is_monitored_after_1700_without_new_analysis(self):
+        now = datetime(2026, 12, 22, 10, 5, tzinfo=timezone.utc)  # 17:05 Bangkok
+        plan = {
+            "symbol": "XAUUSD", "side": "BUY", "status": "ACTIVE",
+            "entry": 100.0, "sl": 98.0, "tp1": 103.0, "tp2": 105.0,
+            "tp1_hit": False,
+        }
+        state = {
+            "plans": {"XAUUSD": plan}, "daily_counts": {},
+            "trade_history": [], "signal_log": [], "notification_history": [],
+        }
+        quote = {"_bid": 97.5, "_ask": 97.6}
+        with patch("main.now_utc", return_value=now), \
+             patch("main.load_state", return_value=state), \
+             patch("main.quote", return_value=quote) as quote_fn, \
+             patch("main.dispatch_notifications") as dispatch, \
+             patch("main.analyze") as analyze_fn:
+            main.main()
+        quote_fn.assert_called_once_with("XAUUSD")
+        analyze_fn.assert_not_called()
+        dispatch.assert_called_once()
+        self.assertEqual(plan["status"], "SL_HIT")
+        self.assertEqual(state["cooldown_until"], (now + timedelta(minutes=15)).isoformat())
+
+    def test_cooldown_blocks_analysis_even_when_15_minute_boundary_arrives(self):
+        now = datetime(2026, 12, 22, 2, 15, tzinfo=timezone.utc)  # 09:15 Bangkok
+        state = {
+            "plans": {}, "daily_counts": {}, "trade_history": [],
+            "signal_log": [], "notification_history": [],
+            "cooldown_until": (now + timedelta(minutes=5)).isoformat(),
+        }
+        with patch("main.now_utc", return_value=now), \
+             patch("main.load_state", return_value=state), \
+             patch("main.save_state"), \
+             patch("main.analyze") as analyze_fn:
+            main.main()
+        analyze_fn.assert_not_called()
+
