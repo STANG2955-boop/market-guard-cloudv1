@@ -224,9 +224,6 @@ class DiscordSmokeTestTests(unittest.TestCase):
         self.assertNotIn("Entry:", message)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class CycleOrchestrationTests(unittest.TestCase):
     def test_active_plan_is_monitored_after_1700_without_new_analysis(self):
         now = datetime(2026, 12, 22, 10, 5, tzinfo=timezone.utc)  # 17:05 Bangkok
@@ -266,3 +263,49 @@ class CycleOrchestrationTests(unittest.TestCase):
             main.main()
         analyze_fn.assert_not_called()
 
+
+    def test_pending_plan_can_activate_after_1700_as_existing_plan(self):
+        now = datetime(2026, 12, 22, 10, 10, tzinfo=timezone.utc)  # 17:10 Bangkok
+        plan = {
+            "symbol": "XAUUSD", "side": "BUY", "status": "PENDING",
+            "entry": 100.0, "sl": 98.0, "tp1": 103.0, "tp2": 105.0,
+            "expires_at": (now + timedelta(hours=2)).isoformat(),
+            "tp1_hit": False,
+        }
+        state = {
+            "plans": {"XAUUSD": plan}, "daily_counts": {},
+            "trade_history": [], "signal_log": [], "notification_history": [],
+        }
+        with patch("main.now_utc", return_value=now), \
+             patch("main.load_state", return_value=state), \
+             patch("main.quote", return_value={"_bid": 99.9, "_ask": 100.0}), \
+             patch("main.dispatch_notifications") as dispatch, \
+             patch("main.analyze") as analyze_fn:
+            main.main()
+        self.assertEqual(plan["status"], "ACTIVE")
+        dispatch.assert_called_once()
+        analyze_fn.assert_not_called()
+
+    def test_five_minute_heartbeat_checks_quote_and_m5_without_full_analysis(self):
+        now = datetime(2026, 12, 22, 2, 10, tzinfo=timezone.utc)  # 09:10 Bangkok
+        state = {
+            "plans": {}, "daily_counts": {}, "trade_history": [],
+            "signal_log": [], "notification_history": [],
+        }
+        m5_bars = [candle(100+i, 102+i, 99+i, 101+i) for i in range(60)]
+        with patch("main.now_utc", return_value=now), \
+             patch("main.load_state", return_value=state), \
+             patch("main.quote", return_value={"_bid": 159.0, "_ask": 159.2, "timestamp": now.isoformat()}) as quote_fn, \
+             patch("main.candles", return_value=m5_bars) as candles_fn, \
+             patch("main.analyze") as analyze_fn, \
+             patch("main.save_state") as saver:
+            main.main()
+        self.assertEqual(quote_fn.call_count, 2)
+        self.assertEqual(candles_fn.call_count, 2)
+        analyze_fn.assert_not_called()
+        saver.assert_not_called()
+
+
+
+if __name__ == "__main__":
+    unittest.main()
