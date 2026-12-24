@@ -977,8 +977,6 @@ def main():
     if not is_analysis_cycle(now) or state.get("last_analysis_slot") == slot_key:
         next_slot = slot if local.minute % 15 == 0 else slot + timedelta(minutes=15)
         print(f"CYCLE: 5-minute heartbeat; next full analysis slot {next_slot:%Y-%m-%d %H:%M} Bangkok.")
-        state["last_run"] = now.isoformat()
-        save_state(state)
         return
 
     state["last_analysis_slot"] = slot_key
@@ -1091,7 +1089,10 @@ def main():
         for error in errors:
             print(f"MONITORING DATA WARNING (no signal sent): {error}")
 
-    record_scan_checkpoint(state, results, errors, now)
+    checkpoint_saved = record_scan_checkpoint(state, results, errors, now)
+    if not checkpoint_saved:
+        # Persist the 15-minute idempotency key even when no Discord event was sent.
+        save_state(state)
 
 
 def discord_smoke_test():
