@@ -461,6 +461,23 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
             preview_side = "SELL"
             preview_reason = "แท่ง M15 ที่กำลังก่อตัวหลุด Low แต่ยังไม่ปิดยืนยัน"
 
+    # Advance LIMIT IDEA: closed-M15 EMA20 pullback level, never a broker order.
+    limit_idea = None
+    if candidate and ict_ok and rsi_ok and spread_ok and volatility > 0 and not side:
+        limit_entry = ema(m15_closes, 20)
+        distance = (q["_ask"] - limit_entry) if candidate == "BUY" else (limit_entry - q["_bid"])
+        if 0.10 * volatility <= distance <= 0.75 * volatility:
+            limit_geometry = evaluate_trade_levels(entry_bars, setup_bars, candidate, limit_entry, spread, volatility)
+            if limit_geometry["ok"]:
+                limit_idea = {
+                    "side": candidate, "entry": limit_entry, "sl": limit_geometry["sl"],
+                    "tp1": limit_geometry["tp1"], "tp2": limit_geometry["tp2"],
+                    "reason": "รอราคาย่อตัวกลับสู่ EMA20 ของแท่ง M15 ที่ปิดแล้ว",
+                    "distance_atr": distance / volatility,
+                    "opposing_level": limit_geometry["opposing_level"], "room_r": limit_geometry["room_r"],
+                    "m15_bar_time": m15_last.get("time") or m15_last.get("timestamp") or m15_last.get("openTime"),
+                }
+
     reasons = []
     if trend != setup:
         reasons.append(f"ทิศทาง 4H ({trend}) กับโครงสร้าง 1H ({setup}) ยังไม่สอดคล้อง")
@@ -494,6 +511,7 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
         "symbol": symbol, "trend": trend, "setup": setup, "price": q["_mid"], "spread": spread,
         "no_entry_reasons": reasons, "ict": ict, "rsi": momentum, "side": side,
         "preview_side": preview_side, "preview_reason": preview_reason,
+        "limit_idea": limit_idea,
         "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2,
         "m15_setup_type": m15_setup.get("kind"), "m15_setup_level": m15_setup.get("level"),
         "m5_confirmed": m5_ok, "m5_after_m15_close": m5_after_m15_close,
@@ -515,6 +533,7 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
             result["side"] = None
             result["preview_side"] = None
             result["preview_reason"] = None
+            result["limit_idea"] = None
             result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
             result["source_conflict"] = True
             result["no_entry_reasons"] = ["ราคา BTCUSD จาก feed โบรกเกอร์เบี่ยงเบนจาก Binance Spot เกินเกณฑ์ 0.75%"]
@@ -522,6 +541,7 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
         result["side"] = None
         result["preview_side"] = None
         result["preview_reason"] = None
+        result["limit_idea"] = None
         result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
         result["news_blocked"] = True
         result["no_entry_reasons"] = ["อยู่ในช่วงหลีกเลี่ยงข่าว USD ความสำคัญสูง"]
@@ -657,6 +677,12 @@ def monitor_plan(plan, q, now, trade_history, allow_new_entries=True):
         alerts.append(f"✅ {plan['symbol']} แตะ TP1 {fmt(plan['tp1'])} — พิจารณาจัดการความเสี่ยงตามแผนของคุณ")
     return alerts
 
+def limit_idea_alert_key(result):
+    """Idempotency key for one advance limit idea per closed M15 candle."""
+    parts = [result.get("symbol"), result.get("side"), result.get("m15_bar_time"), fmt(result.get("entry"))]
+    return hashlib.sha256("|".join(str(part or "") for part in parts).encode("utf-8")).hexdigest()
+
+
 def signal_alert_key(result):
     """Stable idempotency key for one confirmed M15/M5 entry setup."""
     parts = [
@@ -786,7 +812,7 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
     ]
     return "\n".join(lines)
 
-def build_event_message(alerts, new_signals, now):
+def build_event_message(alerts, new_signals, now, new_limit_ideas=None):
     """Create an event-only alert; no WAIT/REJECTED status reports are sent."""
     local = now.astimezone(BANGKOK)
     lines = [
@@ -809,6 +835,17 @@ def build_event_message(alerts, new_signals, now):
             f"แหล่งราคา: {r.get('source') or '-'} | เวลา quote: {r.get('quote_time') or '-'}",
             "สถานะ: แผนแจ้งเตือนเท่านั้น — ยังไม่มีการเปิดออเดอร์จริง",
             ""
+        ])
+    for event in (new_limit_ideas or []):
+        r = event["result"]
+        lines.extend([
+            f"🟠 {r['symbol']} {r['side']} — LIMIT IDEA ล่วงหน้า (วิเคราะห์เท่านั้น)",
+            f"Limit Entry ที่จับตา: {fmt(r.get('entry'))} | SL: {fmt(r.get('sl'))}",
+            f"TP1: {fmt(r.get('tp1'))} | TP2: {fmt(r.get('tp2'))}",
+            f"ราคาอ้างอิง: {fmt(r.get('price'))} | ระยะถึง Limit: {r.get('distance_atr', 0):.2f} ATR",
+            f"เหตุผล: {r.get('reason') or '-'} | H1 opposing: {fmt(r.get('opposing_level'))} | {r.get('room_r', 0):.2f}R",
+            "⚠️ ความเสี่ยงสูงกว่า Real-time: ราคาอาจไม่กลับมาแตะระดับ หรือแตะแล้วกลับตัวผิดทาง",
+            "สถานะ: IDEA ONLY — ไม่ได้ส่ง Pending Order ไปยังโบรกเกอร์", ""
         ])
     if alerts:
         lines.append("🔔 การเปลี่ยนแปลงของแผนที่ติดตาม:")
@@ -882,9 +919,10 @@ def send_discord(message):
     return {"http_statuses": http_statuses, "chunks_sent": len(http_statuses), "latency_ms": round((time.monotonic() - delivery_started) * 1000, 1)}
 
 
-def dispatch_notifications(alerts, new_signals, state, now):
-    """Send only real plan events; persist notification history only after Discord accepts them."""
-    if not alerts and not new_signals:
+def dispatch_notifications(alerts, new_signals, state, now, new_limit_ideas=None):
+    """Send real-time events and separately labeled advance limit ideas."""
+    new_limit_ideas = new_limit_ideas or []
+    if not alerts and not new_signals and not new_limit_ideas:
         return None
 
     # The new-entry detail is already represented by ENTRY_SIGNAL; do not
@@ -894,7 +932,7 @@ def dispatch_notifications(alerts, new_signals, state, now):
         line for line in alerts
         if not any(line.startswith(prefix) for prefix in signal_prefixes)
     ]
-    message = build_event_message(plan_alerts, new_signals, now)
+    message = build_event_message(plan_alerts, new_signals, now, new_limit_ideas)
     delivery = send_discord(message)  # If this fails, no sent-history record is written.
     sent_at = now.isoformat()
     history = state.setdefault("notification_history", [])
@@ -925,6 +963,17 @@ def dispatch_notifications(alerts, new_signals, state, now):
             "alert_key": event["alert_key"], **details,
         })
 
+    for event in new_limit_ideas:
+        r = event["result"]
+        details = {
+            "symbol": r.get("symbol"), "side": r.get("side"), "entry": r.get("entry"),
+            "sl": r.get("sl"), "tp1": r.get("tp1"), "tp2": r.get("tp2"),
+            "price_at_alert": r.get("price"), "distance_atr": r.get("distance_atr"),
+            "m15_bar_time": r.get("m15_bar_time"), "source": r.get("source"),
+        }
+        history.append({"type": "LIMIT_IDEA", "alert_key": event["alert_key"], "sent_at": sent_at, "delivery": delivery, "details": details})
+        signal_log.append({"time": sent_at, "status": "LIMIT_IDEA_SENT", "alert_key": event["alert_key"], **details})
+
     for line in plan_alerts:
         history.append({
             "type": "PLAN_EVENT", "sent_at": sent_at,
@@ -948,7 +997,11 @@ def main():
     state.setdefault("cooldown_until", None)
     state.setdefault("last_analysis_slot", None)
 
-    alerts, results, errors, new_signals = [], [], [], []
+    alerts, results, errors, new_signals, new_limit_ideas = [], [], [], [], []
+    notified_limit_keys = {
+        item.get("alert_key") for item in state.get("notification_history", [])
+        if item.get("type") == "LIMIT_IDEA" and item.get("alert_key")
+    }
     notified_keys = {
         item.get("alert_key") for item in state.get("notification_history", [])
         if item.get("type") == "ENTRY_SIGNAL" and item.get("alert_key")
@@ -1071,6 +1124,7 @@ def main():
                     result["crosscheck_unavailable"] = True
                     result["preview_side"] = None
                     result["preview_reason"] = None
+                    result["limit_idea"] = None
                 else:
                     divergence = abs(result["price"] - btc_reference["price"]) / btc_reference["price"] * 100
                     result["binance_spot"] = btc_reference["price"]
@@ -1081,6 +1135,7 @@ def main():
                         result["source_conflict"] = True
                         result["preview_side"] = None
                         result["preview_reason"] = None
+                        result["limit_idea"] = None
 
             if news_block:
                 result["side"] = None
@@ -1088,6 +1143,7 @@ def main():
                 result["news_blocked"] = True
                 result["preview_side"] = None
                 result["preview_reason"] = None
+                result["limit_idea"] = None
                 result["no_entry_reasons"] = [
                     "อยู่ในช่วงงดแผนใหม่ตามช่วงข่าว USD" if blocked_event else
                     "ตรวจสอบปฏิทินข่าว USD ไม่ได้ จึงระงับแผนใหม่แบบ fail-closed"
@@ -1100,11 +1156,17 @@ def main():
                 result["entry"] = result["sl"] = result["tp1"] = result["tp2"] = None
                 result["preview_side"] = None
                 result["preview_reason"] = None
+                result["limit_idea"] = None
                 result["no_entry_reasons"] = [
                     "รอบ 17:00 เป็นรายงานสรุปตลาดเท่านั้น — ปิดช่วงสร้างแผนใหม่แล้ว"
                 ]
 
             results.append(result)
+            if result.get("limit_idea") and not news_block and not final_status_only:
+                idea_result = {**result["limit_idea"], "symbol": symbol, "price": result.get("price"), "source": result.get("source")}
+                alert_key = limit_idea_alert_key(idea_result)
+                if alert_key not in notified_limit_keys:
+                    new_limit_ideas.append({"type": "LIMIT_IDEA", "alert_key": alert_key, "symbol": symbol, "side": idea_result["side"], "result": idea_result})
             if result.get("side") and not news_block and not final_status_only:
                 # Global single-plan lock: only one XAUUSD/BTCUSD plan at a time.
                 alert_key = signal_alert_key(result)
@@ -1129,7 +1191,7 @@ def main():
             results.append({"symbol": symbol, "data_error": detail})
 
     state["last_run"] = now.isoformat()
-    dispatched = dispatch_notifications(alerts, new_signals, state, now)
+    dispatched = dispatch_notifications(alerts, new_signals, state, now, new_limit_ideas)
     if dispatched:
         print(dispatched["message"])
         print(f"Notification delivery accepted by Discord: {dispatched['delivery']}")
