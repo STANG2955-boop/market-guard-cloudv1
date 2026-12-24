@@ -4,6 +4,7 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
+import time
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
@@ -830,6 +831,7 @@ def send_discord(message):
     if not webhook_url.startswith("https://discord.com/api/webhooks/") and not webhook_url.startswith("https://discordapp.com/api/webhooks/"):
         raise DataError("DISCORD_WEBHOOK_URL ไม่ใช่ Discord Webhook URL ที่รองรับ")
     http_statuses = []
+    delivery_started = time.monotonic()
     for chunk in split_discord_message(message):
         body = json.dumps({"content": chunk, "allowed_mentions": {"parse": []}}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
@@ -845,7 +847,7 @@ def send_discord(message):
             # Do not print the webhook URL; it is a credential.
             detail = exc.read().decode("utf-8", errors="replace")[:500]
             raise DataError(f"Discord ส่งข้อความไม่สำเร็จ (HTTP {exc.code}): {detail}") from None
-    return {"http_statuses": http_statuses, "chunks_sent": len(http_statuses)}
+    return {"http_statuses": http_statuses, "chunks_sent": len(http_statuses), "latency_ms": round((time.monotonic() - delivery_started) * 1000, 1)}
 
 
 def dispatch_notifications(alerts, new_signals, state, now):
@@ -904,7 +906,9 @@ def dispatch_notifications(alerts, new_signals, state, now):
     return {"message": message, "delivery": delivery}
 
 def main():
+    cycle_started = time.monotonic()
     now = now_utc()
+    print(f"CYCLE START: {now.isoformat()} | Bangkok {now.astimezone(BANGKOK):%Y-%m-%d %H:%M:%S}")
     local = now.astimezone(BANGKOK)
     local_day = local.strftime("%Y-%m-%d")
     state = load_state()
@@ -930,7 +934,8 @@ def main():
                 q = quote(symbol)
                 plan_alerts = monitor_plan(
                     plan, q, now, state["trade_history"],
-                    allow_new_entries=is_entry_window(now)
+                    # A pending plan created before 17:00 remains valid and is monitored to terminal state.
+                    allow_new_entries=True
                 )
                 alerts.extend(plan_alerts)
             except Exception as exc:
@@ -951,17 +956,20 @@ def main():
         for error in errors:
             print(f"MONITORING DATA WARNING (no signal sent): {error}")
         print("CYCLE RESULT: monitor-only; chart analysis intentionally skipped.")
+        print(f"CYCLE END: elapsed={(time.monotonic() - cycle_started) * 1000:.1f} ms")
         return
 
     cooldown_until = parse_time(state["cooldown_until"]) if state.get("cooldown_until") else None
     if cooldown_until and now < cooldown_until:
         print(f"CYCLE: cooldown until {cooldown_until.isoformat()}; no new analysis.")
+        print(f"CYCLE END: elapsed={(time.monotonic() - cycle_started) * 1000:.1f} ms")
         return
     if cooldown_until and now >= cooldown_until:
         state["cooldown_until"] = None
 
     if not is_entry_window(now):
         print("ENTRY WINDOW CLOSED: 17:00 Bangkok cutoff; monitoring only, no new plans.")
+        print(f"CYCLE END: elapsed={(time.monotonic() - cycle_started) * 1000:.1f} ms")
         return
 
     # Workflow heartbeat is every five minutes. Full multi-timeframe analysis
@@ -971,6 +979,7 @@ def main():
     if not is_analysis_cycle(now) or state.get("last_analysis_slot") == slot_key:
         next_slot = slot if local.minute % 15 == 0 else slot + timedelta(minutes=15)
         print(f"CYCLE: 5-minute heartbeat; next full analysis slot {next_slot:%Y-%m-%d %H:%M} Bangkok.")
+        print(f"CYCLE END: elapsed={(time.monotonic() - cycle_started) * 1000:.1f} ms")
         return
 
     state["last_analysis_slot"] = slot_key
