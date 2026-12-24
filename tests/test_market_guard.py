@@ -279,6 +279,7 @@ class CycleOrchestrationTests(unittest.TestCase):
         with patch("main.now_utc", return_value=now), \
              patch("main.load_state", return_value=state), \
              patch("main.quote", return_value={"_bid": 99.9, "_ask": 100.0}), \
+             patch("main.upcoming_us_events", return_value=([], None)), \
              patch("main.dispatch_notifications") as dispatch, \
              patch("main.analyze") as analyze_fn:
             main.main()
