@@ -968,12 +968,14 @@ def main():
         return
 
     cooldown_until = parse_time(state["cooldown_until"]) if state.get("cooldown_until") else None
+    cooldown_just_finished = False
     if cooldown_until and now < cooldown_until:
         print(f"CYCLE: cooldown until {cooldown_until.isoformat()}; no new analysis.")
         print(f"CYCLE END: elapsed={(time.monotonic() - cycle_started) * 1000:.1f} ms")
         return
     if cooldown_until and now >= cooldown_until:
         state["cooldown_until"] = None
+        cooldown_just_finished = True
 
     if not is_entry_window(now):
         print("ENTRY WINDOW CLOSED: 17:00 Bangkok cutoff; monitoring only, no new plans.")
@@ -984,7 +986,9 @@ def main():
     # runs once per 15-minute boundary to avoid duplicate M15 decisions.
     slot = local.replace(minute=(local.minute // 15) * 15, second=0, microsecond=0)
     slot_key = slot.strftime("%Y-%m-%d %H:%M")
-    if not is_analysis_cycle(now) or state.get("last_analysis_slot") == slot_key:
+    if (not cooldown_just_finished) and (
+        not is_analysis_cycle(now) or state.get("last_analysis_slot") == slot_key
+    ):
         next_slot = slot if local.minute % 15 == 0 else slot + timedelta(minutes=15)
         print("5-MINUTE SCAN: quote freshness and independent M5 trend check.")
         for symbol in SYMBOLS:
