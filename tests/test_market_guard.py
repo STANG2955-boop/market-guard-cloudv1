@@ -72,6 +72,13 @@ class ProfitSpaceTests(unittest.TestCase):
 
 
 class MonitoringWindowTests(unittest.TestCase):
+    def test_final_1700_status_slot_allows_delayed_summary_but_not_new_entries(self):
+        self.assertTrue(main.is_final_status_slot(datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)))  # 17:00 ICT
+        self.assertTrue(main.is_final_status_slot(datetime(2026, 12, 22, 10, 10, tzinfo=timezone.utc)))  # delayed 17:10 ICT
+        self.assertFalse(main.is_final_status_slot(datetime(2026, 12, 22, 10, 15, tzinfo=timezone.utc)))  # 17:15 ICT
+        self.assertFalse(main.is_final_status_slot(datetime(2026, 12, 22, 9, 55, tzinfo=timezone.utc)))  # 16:55 ICT
+        self.assertFalse(main.is_final_status_slot(datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc)))  # Saturday
+
     def test_weekday_entry_window_is_0900_to_before_1700_bangkok(self):
         self.assertTrue(main.is_entry_window(datetime(2026, 12, 22, 2, 0, tzinfo=timezone.utc)))  # 09:00 ICT
         self.assertTrue(main.is_entry_window(datetime(2026, 12, 22, 9, 55, tzinfo=timezone.utc)))  # 16:55 ICT
