@@ -298,6 +298,7 @@ class CycleOrchestrationTests(unittest.TestCase):
         state = {
             "plans": {}, "daily_counts": {}, "trade_history": [],
             "signal_log": [], "notification_history": [],
+            "last_analysis_slot": "2026-12-22 09:00",
         }
         m5_bars = [candle(100+i, 102+i, 99+i, 101+i) for i in range(60)]
         with patch("main.now_utc", return_value=now), \
