@@ -308,5 +308,33 @@ class CycleOrchestrationTests(unittest.TestCase):
 
 
 
+    def test_first_five_minute_tick_after_cooldown_can_restart_analysis(self):
+        now = datetime(2026, 12, 22, 2, 25, tzinfo=timezone.utc)  # 09:25 Bangkok
+        state = {
+            "plans": {}, "daily_counts": {}, "trade_history": [],
+            "signal_log": [], "notification_history": [],
+            "cooldown_until": (now - timedelta(minutes=1)).isoformat(),
+            "last_analysis_slot": "2026-12-22 09:00",
+        }
+        quote = {"_bid": 100.0, "_ask": 100.1, "timestamp": now.isoformat()}
+        wait_result = {
+            "symbol": "XAUUSD", "side": None, "price": 100.05,
+            "trend": "SIDEWAYS", "setup": "SIDEWAYS", "rsi": 50.0,
+            "no_entry_reasons": ["test wait"], "preview_reason": None,
+        }
+        with patch("main.now_utc", return_value=now), \
+             patch("main.load_state", return_value=state), \
+             patch("main.binance_btc_reference", return_value=None), \
+             patch("main.upcoming_us_events", return_value=([], None)), \
+             patch("main.quote", return_value=quote), \
+             patch("main.analyze", return_value=wait_result) as analyze_fn, \
+             patch("main.dispatch_notifications"), \
+             patch("main.record_scan_checkpoint", return_value=False), \
+             patch("main.save_state"):
+            main.main()
+        self.assertEqual(analyze_fn.call_count, 2)
+        self.assertIsNone(state["cooldown_until"])
+
+
 if __name__ == "__main__":
     unittest.main()
