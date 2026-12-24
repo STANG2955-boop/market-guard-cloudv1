@@ -64,8 +64,8 @@ jobs:
           import json, os, urllib.request
           payload = {
               "content": (
-                  "🚨 MARKET GUARD — Workflow ทำงานไม่สำเร็จ\\n"
-                  f"Event: {os.environ.get('EVENT_NAME')}\\n"
+                  "🚨 MARKET GUARD — Workflow ทำงานไม่สำเร็จ\n"
+                  f"Event: {os.environ.get('EVENT_NAME')}\n"
                   f"ตรวจสอบรายละเอียด: {os.environ.get('WORKFLOW_URL')}"
               ),
               "allowed_mentions": {"parse": []}
