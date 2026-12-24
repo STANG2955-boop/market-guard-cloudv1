@@ -180,6 +180,58 @@ class NotificationHistoryTests(unittest.TestCase):
         self.assertEqual(state["notification_history"], [])
         self.assertEqual(state["signal_log"], [])
 
+    def test_limit_idea_notification_is_labeled_high_risk_and_persisted_after_delivery(self):
+        state = {"notification_history": [], "signal_log": []}
+        now = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+        event = {
+            "type": "LIMIT_IDEA", "alert_key": "limit-key-1",
+            "symbol": "XAUUSD", "side": "BUY",
+            "result": {
+                "symbol": "XAUUSD", "side": "BUY", "entry": 3600.0,
+                "sl": 3590.0, "tp1": 3615.0, "tp2": 3622.0,
+                "price": 3605.0, "distance_atr": 0.5,
+                "reason": "EMA20 pullback", "opposing_level": 3630.0,
+                "room_r": 3.0, "m15_bar_time": "2026-12-22T09:45:00+00:00",
+                "source": "test-feed",
+            },
+        }
+        delivery = {"http_statuses": [204], "chunks_sent": 1}
+        with patch("main.send_discord", return_value=delivery) as sender, patch("main.save_state") as saver:
+            outcome = main.dispatch_notifications([], [], state, now, [event])
+        self.assertIsNotNone(outcome)
+        sender.assert_called_once()
+        self.assertIn("LIMIT IDEA", sender.call_args.args[0])
+        self.assertIn("ความเสี่ยงสูงกว่า Real-time", sender.call_args.args[0])
+        self.assertIn("ไม่ได้ส่ง Pending Order", sender.call_args.args[0])
+        saver.assert_called_once_with(state)
+        self.assertEqual(state["notification_history"][0]["type"], "LIMIT_IDEA")
+        self.assertEqual(state["signal_log"][0]["status"], "LIMIT_IDEA_SENT")
+
+    def test_failed_limit_idea_delivery_does_not_record_sent_history(self):
+        state = {"notification_history": [], "signal_log": []}
+        now = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+        event = {
+            "type": "LIMIT_IDEA", "alert_key": "limit-key-fail",
+            "symbol": "BTCUSD", "side": "SELL",
+            "result": {"symbol": "BTCUSD", "side": "SELL", "entry": 100.0,
+                       "sl": 102.0, "tp1": 97.0, "tp2": 95.0,
+                       "distance_atr": 0.4, "room_r": 2.0},
+        }
+        with patch("main.send_discord", side_effect=main.DataError("Discord unavailable")), patch("main.save_state") as saver:
+            with self.assertRaises(main.DataError):
+                main.dispatch_notifications([], [], state, now, [event])
+        saver.assert_not_called()
+        self.assertEqual(state["notification_history"], [])
+        self.assertEqual(state["signal_log"], [])
+
+    def test_limit_idea_key_is_stable_for_same_level_and_changes_when_level_changes(self):
+        idea = {"symbol": "XAUUSD", "side": "BUY", "entry": 3600.0,
+                "m15_bar_time": "2026-12-22T09:45:00+00:00"}
+        first = main.limit_idea_alert_key(idea)
+        self.assertEqual(first, main.limit_idea_alert_key(dict(idea)))
+        changed = dict(idea, entry=3601.0)
+        self.assertNotEqual(first, main.limit_idea_alert_key(changed))
+
     def test_signal_key_changes_when_new_m5_confirmation_bar_appears(self):
         event = self._signal_event()
         first = main.signal_alert_key(event["result"])
