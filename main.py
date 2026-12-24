@@ -946,10 +946,8 @@ def main():
         else:
             print(f"CYCLE: monitoring {len(active_after)} open plan(s); new analysis paused.")
 
-        state["last_run"] = now.isoformat()
-        dispatched = dispatch_notifications(alerts, [], state, now)
-        if not dispatched:
-            save_state(state)
+        if alerts:
+            dispatch_notifications(alerts, [], state, now)
         for error in errors:
             print(f"MONITORING DATA WARNING (no signal sent): {error}")
         print("CYCLE RESULT: monitor-only; chart analysis intentionally skipped.")
