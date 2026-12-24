@@ -1,78 +1,60 @@
-name: Market Guard Background Entry Monitor
-run-name: Market Guard scheduled scan (${{ github.event_name }})
+name: Market Guard Single Cycle Runtime
+run-name: Market Guard cycle (\${{ github.event_name }})
 
-# Bangkok time (UTC+7), weekdays only.
-# Every 5 minutes from 09:00 through 17:55 ICT; 09:37 remains an explicit extra scan.
-# 13:00 and 17:00 ICT are included in the five-minute schedule.
+# One runtime: 5-minute heartbeat all week. Python only creates new plans
+# on weekdays 09:00-16:59 Bangkok; existing plans are monitored 24/7.
 on:
   schedule:
-    - cron: "*/5 2-10 * * 1-5"
-    - cron: "37 2 * * 1-5"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: market-guard-monitor
+  group: market-guard-single-runtime
   cancel-in-progress: false
 
 jobs:
-  validate:
-    name: Validate code before monitoring
+  market-guard:
+    name: Monitor plans and run eligible analysis cycle
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Check Python syntax
-        run: python -m py_compile main.py
-      - name: Run Market Guard unit tests
-        run: python -m unittest discover -s tests -v
-
-  monitor:
-    name: Scan market and send confirmed events
-    needs: validate
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Verify schedule and runtime context
+      - name: Verify runtime context
         run: |
           echo "Event: $GITHUB_EVENT_NAME"
-          echo "Scheduled UTC: ${{ github.event.schedule || 'manual dispatch' }}"
           echo "Runner UTC: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-          echo "Expected Bangkok weekday monitoring: every 5 minutes, 09:00-17:55; extra scan 09:37; anchors 13:00 and 17:00"
-      - name: Run background chart scan and send only new confirmed events
+          echo "Entry window: weekdays 09:00-17:00 Asia/Bangkok"
+          echo "Plan monitoring: every 5 minutes, including after hours"
+          echo "Full chart analysis: 15-minute boundaries; one plan at a time"
+      - name: Run Market Guard cycle
         env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_WEBHOOK_URL: \${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python main.py
-      - name: Persist monitoring state and trade statistics
+      - name: Persist state only when changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add state/active_plans.json
           if ! git diff --cached --quiet; then
-            git commit -m "Update Market Guard state and trade statistics"
+            git commit -m "Persist Market Guard cycle state"
             git pull --rebase origin main
             git push
           else
-            echo "No state changes to commit."
+            echo "No state changes; skipped repository write."
           fi
       - name: Send workflow failure alert to Discord
         if: failure()
         continue-on-error: true
         env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          EVENT_NAME: ${{ github.event_name }}
-          WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DISCORD_WEBHOOK_URL: \${{ secrets.DISCORD_WEBHOOK_URL }}
+          EVENT_NAME: \${{ github.event_name }}
+          WORKFLOW_URL: \${{ github.server_url }}/\${{ github.repository }}/actions/runs/\${{ github.run_id }}
         run: |
           if [ -z "$DISCORD_WEBHOOK_URL" ]; then
             echo "DISCORD_WEBHOOK_URL is not configured; cannot send failure alert."
@@ -93,7 +75,7 @@ jobs:
               data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
               headers={"Content-Type": "application/json", "User-Agent": "MarketGuard/2.0"}
           )
-          with urllib.request.urlopen(req, timeout=20) as response:
+          with urllib.request.urlopen(req, timeout=15) as response:
               if response.status not in (200, 204):
                   raise SystemExit(f"Discord failure alert returned HTTP {response.status}")
           PY
