@@ -476,6 +476,7 @@ def analyze(symbol, q, btc_reference=None, news_block=None):
                     "distance_atr": distance / volatility,
                     "opposing_level": limit_geometry["opposing_level"], "room_r": limit_geometry["room_r"],
                     "m15_bar_time": m15_last.get("time") or m15_last.get("timestamp") or m15_last.get("openTime"),
+                    "validity_hours": 4,
                 }
 
     reasons = []
@@ -845,6 +846,7 @@ def build_event_message(alerts, new_signals, now, new_limit_ideas=None):
             f"ราคาอ้างอิง: {fmt(r.get('price'))} | ระยะถึง Limit: {r.get('distance_atr', 0):.2f} ATR",
             f"เหตุผล: {r.get('reason') or '-'} | H1 opposing: {fmt(r.get('opposing_level'))} | {r.get('room_r', 0):.2f}R",
             "⚠️ ความเสี่ยงสูงกว่า Real-time: ราคาอาจไม่กลับมาแตะระดับ หรือแตะแล้วกลับตัวผิดทาง",
+            "อายุแนวคิดไม่เกิน 4 ชั่วโมง; ยกเลิกก่อนกำหนดหาก H1 เปลี่ยนทิศหรือเข้าสู่ช่วงข่าว USD",
             "สถานะ: IDEA ONLY — ไม่ได้ส่ง Pending Order ไปยังโบรกเกอร์", ""
         ])
     if alerts:
@@ -1189,6 +1191,10 @@ def main():
             detail = f"{type(exc).__name__}: {exc}"
             errors.append(f"{symbol}: {detail}")
             results.append({"symbol": symbol, "data_error": detail})
+
+    # Never send an advance idea for the other symbol in the same cycle as a confirmed plan.
+    if new_signals:
+        new_limit_ideas = []
 
     state["last_run"] = now.isoformat()
     dispatched = dispatch_notifications(alerts, new_signals, state, now, new_limit_ideas)
