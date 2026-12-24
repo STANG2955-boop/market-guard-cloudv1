@@ -15,7 +15,6 @@ STATE_FILE = "state/active_plans.json"
 MAX_QUOTE_AGE_SECONDS = 60
 BINANCE_REFERENCE_URL = "https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT"
 BTC_SOURCE_DIVERGENCE_LIMIT_PCT = 0.75
-MAX_NEW_PLANS_PER_DAY = None  # one-at-a-time cycle; no arbitrary daily cap
 RISK_PERCENT = 1.0
 PENDING_EXPIRY_HOURS = 24  # pending plan expiry; M15 entry + closed H1 ICT filter
 
@@ -978,7 +977,17 @@ def main():
     slot_key = slot.strftime("%Y-%m-%d %H:%M")
     if not is_analysis_cycle(now) or state.get("last_analysis_slot") == slot_key:
         next_slot = slot if local.minute % 15 == 0 else slot + timedelta(minutes=15)
-        print(f"CYCLE: 5-minute heartbeat; next full analysis slot {next_slot:%Y-%m-%d %H:%M} Bangkok.")
+        print("5-MINUTE SCAN: quote freshness and independent M5 trend check.")
+        for symbol in SYMBOLS:
+            try:
+                q = quote(symbol)
+                m5_bars = candles(symbol, "5m")
+                m5_trend = trend_of(m5_bars)
+                m5_time = m5_bars[-1].get("time") or m5_bars[-1].get("timestamp") or m5_bars[-1].get("openTime")
+                print(f"  {symbol}: price={fmt(q['_mid'])} | M5 trend={m5_trend} | closed M5={m5_time} | quote={q.get('timestamp')}")
+            except Exception as exc:
+                print(f"  {symbol}: M5 SCAN DATA_ERROR — {type(exc).__name__}: {exc}")
+        print(f"CYCLE: next full H4/H1/M15 analysis slot {next_slot:%Y-%m-%d %H:%M} Bangkok.")
         print(f"CYCLE END: elapsed={(time.monotonic() - cycle_started) * 1000:.1f} ms")
         return
 
