@@ -1,5 +1,5 @@
 name: Market Guard Single Cycle Runtime
-run-name: Market Guard cycle (\${{ github.event_name }})
+run-name: Market Guard cycle (${{ github.event_name }})
 
 # One runtime: 5-minute heartbeat all week. Python only creates new plans
 # on weekdays 09:00-16:59 Bangkok; existing plans are monitored 24/7.
@@ -34,7 +34,7 @@ jobs:
           echo "Full chart analysis: 15-minute boundaries; one plan at a time"
       - name: Run Market Guard cycle
         env:
-          DISCORD_WEBHOOK_URL: \${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python main.py
       - name: Persist state only when changed
         run: |
@@ -44,7 +44,7 @@ jobs:
           if ! git diff --cached --quiet; then
             git commit -m "Persist Market Guard cycle state"
             git pull --rebase origin main
-            git push
+            git push origin HEAD
           else
             echo "No state changes; skipped repository write."
           fi
@@ -52,9 +52,9 @@ jobs:
         if: failure()
         continue-on-error: true
         env:
-          DISCORD_WEBHOOK_URL: \${{ secrets.DISCORD_WEBHOOK_URL }}
-          EVENT_NAME: \${{ github.event_name }}
-          WORKFLOW_URL: \${{ github.server_url }}/\${{ github.repository }}/actions/runs/\${{ github.run_id }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ -z "$DISCORD_WEBHOOK_URL" ]; then
             echo "DISCORD_WEBHOOK_URL is not configured; cannot send failure alert."
