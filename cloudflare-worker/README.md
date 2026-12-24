@@ -1,4 +1,6 @@
-# Market Guard Live Monitor
+# Market Guard Live Monitor (Legacy Prototype)
+
+> **Not the active production runtime.** The current live workflow is the Python GitHub Actions runtime described in the repository root README. This Worker still uses a separate KV state store and Telegram credentials; do not deploy or run it alongside the Python runtime. It has not been migrated to the current single-plan cycle or Discord transport.
 
 Free-first Cloudflare Worker for XAUUSD and BTCUSD. It sends Telegram analysis and level-touch alerts; it never places, modifies, or closes broker orders.
 
