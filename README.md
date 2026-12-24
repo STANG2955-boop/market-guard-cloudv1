@@ -13,12 +13,15 @@ Python-based XAUUSD/BTCUSD analysis and Discord alerts. No broker orders are sen
 Treat the Webhook URL like a password. Never paste it into chat or commit it to code. If exposed, rotate it in Discord and update the GitHub secret.
 
 ## Schedule and notification behavior
-- One primary workflow checks charts approximately every 5 minutes, Monday-Friday from 09:00 to 17:55 Asia/Bangkok (UTC+7).
-- The 09:37 ICT check remains an explicit schedule; 13:00 and 17:00 are included in the five-minute cycle.
+- One primary runtime is invoked every 5 minutes, all week. The five-minute heartbeat checks fresh quotes and the independent M5 trend when no plan is open.
+- Full H4/H1/M15 setup analysis runs on 15-minute boundaries, Monday-Friday from 09:00 until before 17:00 Asia/Bangkok (UTC+7). No new plans are created at or after 17:00 or on weekends.
+- Only one XAUUSD/BTCUSD plan may be open at a time. While a plan is PENDING, ACTIVE or TP1_HIT, new chart analysis is paused and the existing plan is monitored every 5 minutes.
+- Existing plans continue to be monitored after 17:00 and on weekends until terminal status. A pending plan created before 17:00 may still activate after-hours, subject to the USD news guard; no new plan is created.
+- After all plans reach a terminal status, the workflow waits 15 full minutes before allowing the next analysis cycle.
 - Discord receives only newly confirmed entry setups and plan-state events (Entry observed, TP1, TP2, SL, expiry). WAIT/REJECTED scans do not generate routine messages.
-- A notification record is written to `state/active_plans.json` only after Discord accepts the message. It stores the event key, sent time, delivery response and signal details to reduce duplicate alerts and preserve an audit trail.
-- Push events run syntax and unit tests only; they do not send market reports. Manual dispatch is also restricted by the same weekday 09:00-17:55 ICT guard.
-- GitHub Actions cron is best-effort and may be delayed or skipped. Five-minute checks are not a guaranteed real-time or broker-side monitor.
+- A notification record is written to `state/active_plans.json` only after Discord accepts the message. Delivery logs include HTTP status and measured Discord transport latency.
+- Push events run syntax and unit tests only; they do not send market reports. Manual dispatch follows the same entry-window and plan-monitoring rules.
+- GitHub Actions cron is best-effort and may be delayed or skipped. Five-minute checks are not guaranteed real-time or broker-side protection.
 
 ## Strategy baseline
 - Markets: XAUUSD and BTCUSD; no broker order placement.
@@ -27,7 +30,7 @@ Treat the Webhook URL like a password. Never paste it into chat or commit it to 
 - M5 = final close-confirmation: break of the previous three M5 bars, aligned with the M15 setup level and closing at/after the M15 confirmation.
 - Entry quality gates: spread <= 0.12 M15 ATR; current quote must not be more than 0.50 M15 ATR from the M15 confirmation close; SL distance <= 2.50 M15 ATR.
 - Profit-space gate: nearest confirmed H1 opposing pivot must leave at least 1.80R of room. TP1 = 1.50R; TP2 is capped at the lesser of 2.20R or 90% of that available room.
-- RSI M15 confirmation remains in place. Maximum three new plans per Bangkok calendar day; planned risk ceiling 1% per plan.
+- RSI M15 confirmation remains in place. No arbitrary daily plan cap; the global one-plan-at-a-time lock and 15-minute post-close cooldown govern new cycles. Planned risk ceiling 1% per plan.
 - These thresholds are conservative screening rules, not a measured win probability or proof of profitability. They must be evaluated with realistic spread/slippage and forward-tested before increasing risk.
 
 ## Entry strategy skill library

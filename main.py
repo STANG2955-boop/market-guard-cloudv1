@@ -4,6 +4,7 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
+import time
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
@@ -14,18 +15,27 @@ STATE_FILE = "state/active_plans.json"
 MAX_QUOTE_AGE_SECONDS = 60
 BINANCE_REFERENCE_URL = "https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT"
 BTC_SOURCE_DIVERGENCE_LIMIT_PCT = 0.75
-MAX_NEW_PLANS_PER_DAY = 3
 RISK_PERCENT = 1.0
 PENDING_EXPIRY_HOURS = 24  # pending plan expiry; M15 entry + closed H1 ICT filter
 
 class DataError(Exception):
     pass
 
-def is_monitoring_window(now):
-    """Weekdays, Bangkok time 09:00-17:55; prevents manual/night scans outside scope."""
+def is_entry_window(now):
+    """Allow new analysis/plans only on weekdays, Bangkok time 09:00-16:59."""
     local = now.astimezone(BANGKOK)
     minute_of_day = local.hour * 60 + local.minute
-    return local.weekday() < 5 and (9 * 60) <= minute_of_day <= (17 * 60 + 55)
+    return local.weekday() < 5 and (9 * 60) <= minute_of_day < (17 * 60)
+
+
+def is_monitoring_window(now):
+    """Compatibility helper: the entry window, not the plan-monitoring window."""
+    return is_entry_window(now)
+
+
+def is_analysis_cycle(now):
+    """Full chart analysis is evaluated on 15-minute boundaries."""
+    return now.astimezone(BANGKOK).minute % 15 == 0
 
 
 def now_utc():
@@ -511,6 +521,8 @@ def load_state():
     state.setdefault("trade_history", [])
     state.setdefault("signal_log", [])
     state.setdefault("notification_history", [])
+    state.setdefault("cooldown_until", None)
+    state.setdefault("last_analysis_slot", None)
     return state
 
 def save_state(state):
@@ -748,7 +760,7 @@ def build_message(results, errors, alerts, state, now, btc_reference=None, calen
     local_day = local.strftime("%Y-%m-%d")
     lines += [
         "",
-        f"แผนใหม่วันนี้: {state['daily_counts'].get(local_day, 0)}/{MAX_NEW_PLANS_PER_DAY}",
+        f"แผนใหม่วันนี้: {state['daily_counts'].get(local_day, 0)} (จำกัดครั้งละหนึ่งแผน; ไม่มีเพดานรายวัน)",
         "ความเสี่ยงสูงสุดที่ตั้งไว้: 1% ของ Equity ต่อแผน (ยังไม่คำนวณ lot)",
         "ต้องคำนวณ lot ด้วย Equity, contract size, tick value และข้อกำหนดจริงของ Wisdom MT5 ก่อนเข้า",
         "การแตะระดับจาก feed นี้เป็นการแจ้งเตือนเท่านั้น ไม่ยืนยันว่าออเดอร์จริงถูกเปิด/ปิด",
@@ -818,6 +830,7 @@ def send_discord(message):
     if not webhook_url.startswith("https://discord.com/api/webhooks/") and not webhook_url.startswith("https://discordapp.com/api/webhooks/"):
         raise DataError("DISCORD_WEBHOOK_URL ไม่ใช่ Discord Webhook URL ที่รองรับ")
     http_statuses = []
+    delivery_started = time.monotonic()
     for chunk in split_discord_message(message):
         body = json.dumps({"content": chunk, "allowed_mentions": {"parse": []}}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
@@ -833,7 +846,7 @@ def send_discord(message):
             # Do not print the webhook URL; it is a credential.
             detail = exc.read().decode("utf-8", errors="replace")[:500]
             raise DataError(f"Discord ส่งข้อความไม่สำเร็จ (HTTP {exc.code}): {detail}") from None
-    return {"http_statuses": http_statuses, "chunks_sent": len(http_statuses)}
+    return {"http_statuses": http_statuses, "chunks_sent": len(http_statuses), "latency_ms": round((time.monotonic() - delivery_started) * 1000, 1)}
 
 
 def dispatch_notifications(alerts, new_signals, state, now):
@@ -892,21 +905,106 @@ def dispatch_notifications(alerts, new_signals, state, now):
     return {"message": message, "delivery": delivery}
 
 def main():
+    cycle_started = time.monotonic()
     now = now_utc()
-    if not is_monitoring_window(now):
-        print("Outside Market Guard monitoring window (weekdays 09:00-17:55 Asia/Bangkok); no scan or notification sent.")
-        return
-    local_day = now.astimezone(BANGKOK).strftime("%Y-%m-%d")
+    print(f"CYCLE START: {now.isoformat()} | Bangkok {now.astimezone(BANGKOK):%Y-%m-%d %H:%M:%S}")
+    local = now.astimezone(BANGKOK)
+    local_day = local.strftime("%Y-%m-%d")
     state = load_state()
     state["daily_counts"] = {k: v for k, v in state["daily_counts"].items() if k >= local_day}
-    alerts, results, errors = [], [], []
-    new_signals = []
+    state.setdefault("cooldown_until", None)
+    state.setdefault("last_analysis_slot", None)
+
+    alerts, results, errors, new_signals = [], [], [], []
     notified_keys = {
         item.get("alert_key") for item in state.get("notification_history", [])
         if item.get("type") == "ENTRY_SIGNAL" and item.get("alert_key")
     }
-    quotes = {}
 
+    # Always monitor existing plans, including after 17:00. New entries are
+    # independently gated below, so end-of-day never abandons an open plan.
+    active_before = {
+        symbol: plan for symbol, plan in state["plans"].items()
+        if plan.get("status") in ("PENDING", "ACTIVE", "TP1_HIT")
+    }
+    if active_before:
+        pending_entry_allowed = True
+        if any(plan.get("status") == "PENDING" for plan in active_before.values()):
+            try:
+                _, pending_block = upcoming_us_events(now)
+                pending_entry_allowed = pending_block is None
+            except Exception as exc:
+                pending_entry_allowed = False
+                errors.append(f"Pending-entry news guard unavailable: {type(exc).__name__}: {exc}")
+
+        for symbol, plan in active_before.items():
+            try:
+                q = quote(symbol)
+                plan_alerts = monitor_plan(
+                    plan, q, now, state["trade_history"],
+                    # Existing pending plans remain eligible after 17:00, but news protection stays active.
+                    allow_new_entries=(pending_entry_allowed if plan.get("status") == "PENDING" else True)
+                )
+                alerts.extend(plan_alerts)
+            except Exception as exc:
+                errors.append(f"{symbol} ติดตามแผนเดิมไม่ได้: {type(exc).__name__}: {exc}")
+
+        active_after = [
+            p for p in state["plans"].values()
+            if p.get("status") in ("PENDING", "ACTIVE", "TP1_HIT")
+        ]
+        if not active_after:
+            state["cooldown_until"] = (now + timedelta(minutes=15)).isoformat()
+            print("CYCLE: all plans reached terminal state; 15-minute cooldown started.")
+        else:
+            print(f"CYCLE: monitoring {len(active_after)} open plan(s); new analysis paused.")
+
+        if alerts:
+            dispatch_notifications(alerts, [], state, now)
+        for error in errors:
+            print(f"MONITORING DATA WARNING (no signal sent): {error}")
+        print("CYCLE RESULT: monitor-only; chart analysis intentionally skipped.")
+        print(f"CYCLE END: elapsed={(time.monotonic() - cycle_started) * 1000:.1f} ms")
+        return
+
+    cooldown_until = parse_time(state["cooldown_until"]) if state.get("cooldown_until") else None
+    cooldown_just_finished = False
+    if cooldown_until and now < cooldown_until:
+        print(f"CYCLE: cooldown until {cooldown_until.isoformat()}; no new analysis.")
+        print(f"CYCLE END: elapsed={(time.monotonic() - cycle_started) * 1000:.1f} ms")
+        return
+    if cooldown_until and now >= cooldown_until:
+        state["cooldown_until"] = None
+        cooldown_just_finished = True
+
+    if not is_entry_window(now):
+        print("ENTRY WINDOW CLOSED: 17:00 Bangkok cutoff; monitoring only, no new plans.")
+        print(f"CYCLE END: elapsed={(time.monotonic() - cycle_started) * 1000:.1f} ms")
+        return
+
+    # Workflow heartbeat is every five minutes. Full multi-timeframe analysis
+    # runs once per 15-minute boundary to avoid duplicate M15 decisions.
+    slot = local.replace(minute=(local.minute // 15) * 15, second=0, microsecond=0)
+    slot_key = slot.strftime("%Y-%m-%d %H:%M")
+    if (not cooldown_just_finished) and (
+        not is_analysis_cycle(now) or state.get("last_analysis_slot") == slot_key
+    ):
+        next_slot = slot if local.minute % 15 == 0 else slot + timedelta(minutes=15)
+        print("5-MINUTE SCAN: quote freshness and independent M5 trend check.")
+        for symbol in SYMBOLS:
+            try:
+                q = quote(symbol)
+                m5_bars = candles(symbol, "5m")
+                m5_trend = trend_of(m5_bars)
+                m5_time = m5_bars[-1].get("time") or m5_bars[-1].get("timestamp") or m5_bars[-1].get("openTime")
+                print(f"  {symbol}: price={fmt(q['_mid'])} | M5 trend={m5_trend} | closed M5={m5_time} | quote={q.get('timestamp')}")
+            except Exception as exc:
+                print(f"  {symbol}: M5 SCAN DATA_ERROR — {type(exc).__name__}: {exc}")
+        print(f"CYCLE: next full H4/H1/M15 analysis slot {next_slot:%Y-%m-%d %H:%M} Bangkok.")
+        print(f"CYCLE END: elapsed={(time.monotonic() - cycle_started) * 1000:.1f} ms")
+        return
+
+    state["last_analysis_slot"] = slot_key
     btc_reference, calendar_events, calendar_error = None, [], None
     try:
         btc_reference = binance_btc_reference()
@@ -918,32 +1016,20 @@ def main():
         blocked_event = None
         calendar_error = f"{type(exc).__name__}: {exc}"
 
-    # Preserve the existing event-time test: event_time in [now-15m, now+30m],
-    # equivalent to blocking new entries from 30m before until 15m after the event.
-    # If the calendar cannot be verified, fail closed for new/pending entries.
+    # If the calendar cannot be verified, fail closed for new entries.
     news_block = blocked_event is not None or calendar_error is not None
     if calendar_error:
-        print("NEWS GUARD: Calendar unavailable; new/pending entries are paused (fail-closed).")
+        print("NEWS GUARD: Calendar unavailable; new entries paused (fail-closed).")
     elif blocked_event:
-        print(f"NEWS GUARD: {blocked_event['name']} — new/pending entries are paused.")
-
-    for symbol, plan in list(state["plans"].items()):
-        if plan["status"] not in ("PENDING", "ACTIVE", "TP1_HIT"):
-            continue
-        try:
-            q = quote(symbol)
-            quotes[symbol] = q
-            plan_alerts = monitor_plan(plan, q, now, state["trade_history"], allow_new_entries=not news_block)
-            alerts.extend(plan_alerts)
-        except Exception as exc:
-            errors.append(f"{symbol} ติดตามแผนเดิมไม่ได้: {type(exc).__name__}: {exc}")
+        print(f"NEWS GUARD: {blocked_event['name']} — new entries paused.")
 
     for symbol in SYMBOLS:
         try:
-            q = quotes.get(symbol) or quote(symbol)
-            quotes[symbol] = q
-            result = analyze(symbol, q)
-            result["quote_age_seconds"] = (now - datetime.fromisoformat(q["timestamp"].replace("Z", "+00:00"))).total_seconds()
+            q = quote(symbol)
+            result = analyze(symbol, q, btc_reference=btc_reference)
+            result["quote_age_seconds"] = (
+                now - datetime.fromisoformat(q["timestamp"].replace("Z", "+00:00"))
+            ).total_seconds()
 
             if symbol == "BTCUSD":
                 if btc_reference is None:
@@ -976,9 +1062,8 @@ def main():
                 ]
 
             results.append(result)
-            existing = state["plans"].get(symbol)
-            live = existing and existing["status"] in ("PENDING", "ACTIVE", "TP1_HIT")
-            if result["side"] and not live and state["daily_counts"].get(local_day, 0) < MAX_NEW_PLANS_PER_DAY:
+            if result.get("side") and not news_block:
+                # Global single-plan lock: only one XAUUSD/BTCUSD plan at a time.
                 alert_key = signal_alert_key(result)
                 if alert_key not in notified_keys:
                     result["alert_key"] = alert_key
@@ -993,6 +1078,8 @@ def main():
                         f"Entry {fmt(result['entry'])}, SL {fmt(result['sl'])}, "
                         f"TP1 {fmt(result['tp1'])}, TP2 {fmt(result['tp2'])} — รอราคาแตะ"
                     )
+                    # Do not create a second plan from the other symbol in this cycle.
+                    break
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
             errors.append(f"{symbol}: {detail}")
@@ -1004,9 +1091,8 @@ def main():
         print(dispatched["message"])
         print(f"Notification delivery accepted by Discord: {dispatched['delivery']}")
     else:
-        print("No confirmed entry or plan event this scan; Discord notification intentionally suppressed.")
+        print("No confirmed entry or plan event this analysis cycle; Discord notification suppressed.")
 
-    # Diagnostics stay in GitHub Actions logs; they do not create WAIT/REJECTED Discord spam.
     print("SCAN DIAGNOSTICS:")
     for result in results:
         symbol = result.get("symbol", "UNKNOWN")
@@ -1023,14 +1109,15 @@ def main():
         else:
             for reason in result.get("no_entry_reasons", []):
                 print(f"    WAIT: {reason}")
-            if result.get("preview_reason"):
-                print(f"    PREVIEW: {result['preview_reason']}")
 
     if errors:
         for error in errors:
             print(f"MONITORING DATA WARNING (no signal sent): {error}")
 
-    record_scan_checkpoint(state, results, errors, now)
+    checkpoint_saved = record_scan_checkpoint(state, results, errors, now)
+    if not checkpoint_saved:
+        # Persist the 15-minute idempotency key even when no Discord event was sent.
+        save_state(state)
 
 
 def discord_smoke_test():
