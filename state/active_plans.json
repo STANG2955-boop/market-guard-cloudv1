@@ -2,7 +2,7 @@
   "plans": {},
   "daily_counts": {},
   "trade_history": [],
-  "last_run": "2026-12-25T02:43:16.234725+00:00",
+  "last_run": "2026-12-25T09:32:49.280162+00:00",
   "signal_log": [
     {
       "time": "2026-12-18T04:30:18.762572+00:00",
@@ -491,22 +491,21 @@
     {
       "symbol": "BTCUSD",
       "status": "WAIT",
-      "price": 49476.509999999995,
+      "price": 50093.36,
       "trend_4h": "BUY",
       "trend_h1": "BUY",
-      "rsi_m15": 65.0634537930656,
+      "rsi_m15": 63.96744292459052,
       "reasons": [
         "ICT H1: ไม่พบ Liquidity Sweep + Reclaim ใน 5 แท่ง H1 ล่าสุด",
-        "ICT H1: Displacement ยังไม่ผ่านเกณฑ์ body >= 1.2 เท่าค่าเฉลี่ย 10 แท่งก่อนหน้า",
         "ICT H1: ยังไม่พบ FVG ตามทิศทางในแท่ง H1 ล่าสุด",
-        "M5: ยังไม่ปิดยืนยันทะลุโครงสร้างย่อย 3 แท่งและสอดคล้องกับระดับ M15"
+        "M15: ยังไม่เกิด Breakout–Retest หรือ EMA20 Pullback ที่ปิดแท่งยืนยัน"
       ]
     }
   ],
   "last_scan_errors": [
     "XAUUSD: HTTPError: HTTP Error 404: Not Found"
   ],
-  "last_scan_checkpoint": "2026-12-25 09:30",
+  "last_scan_checkpoint": "2026-12-25 16:30",
   "cooldown_until": null,
-  "last_analysis_slot": "2026-12-25 09:30"
+  "last_analysis_slot": "2026-12-25 16:30"
 }
