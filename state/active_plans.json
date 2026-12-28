@@ -2,7 +2,7 @@
   "plans": {},
   "daily_counts": {},
   "trade_history": [],
-  "last_run": "2026-12-25T09:32:49.280162+00:00",
+  "last_run": "2026-12-28T03:16:27.965028+00:00",
   "signal_log": [
     {
       "time": "2026-12-18T04:30:18.762572+00:00",
@@ -485,27 +485,29 @@
   "last_scan_summary": [
     {
       "symbol": "XAUUSD",
-      "status": "DATA_ERROR",
-      "reason": "HTTPError: HTTP Error 404: Not Found"
+      "status": "WAIT",
+      "price": 3593.2169999999996,
+      "trend_4h": "SELL",
+      "trend_h1": "SIDEWAYS",
+      "rsi_m15": 28.803826604009046,
+      "reasons": [
+        "ทิศทาง 4H (SELL) กับโครงสร้าง 1H (SIDEWAYS) ยังไม่สอดคล้อง"
+      ]
     },
     {
       "symbol": "BTCUSD",
       "status": "WAIT",
-      "price": 50093.36,
+      "price": 48485.78,
       "trend_4h": "BUY",
-      "trend_h1": "BUY",
-      "rsi_m15": 63.96744292459052,
+      "trend_h1": "SIDEWAYS",
+      "rsi_m15": 26.44677640509059,
       "reasons": [
-        "ICT H1: ไม่พบ Liquidity Sweep + Reclaim ใน 5 แท่ง H1 ล่าสุด",
-        "ICT H1: ยังไม่พบ FVG ตามทิศทางในแท่ง H1 ล่าสุด",
-        "M15: ยังไม่เกิด Breakout–Retest หรือ EMA20 Pullback ที่ปิดแท่งยืนยัน"
+        "ทิศทาง 4H (BUY) กับโครงสร้าง 1H (SIDEWAYS) ยังไม่สอดคล้อง"
       ]
     }
   ],
-  "last_scan_errors": [
-    "XAUUSD: HTTPError: HTTP Error 404: Not Found"
-  ],
-  "last_scan_checkpoint": "2026-12-25 16:30",
+  "last_scan_errors": [],
+  "last_scan_checkpoint": "2026-12-28 10:00",
   "cooldown_until": null,
-  "last_analysis_slot": "2026-12-25 16:30"
+  "last_analysis_slot": "2026-12-28 10:15"
 }
