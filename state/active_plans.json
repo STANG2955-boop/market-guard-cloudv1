@@ -2,7 +2,7 @@
   "plans": {},
   "daily_counts": {},
   "trade_history": [],
-  "last_run": "2026-12-28T03:16:27.965028+00:00",
+  "last_run": "2026-12-29T04:02:18.313420+00:00",
   "signal_log": [
     {
       "time": "2026-12-18T04:30:18.762572+00:00",
@@ -486,10 +486,10 @@
     {
       "symbol": "XAUUSD",
       "status": "WAIT",
-      "price": 3593.2169999999996,
+      "price": 3609.4449999999997,
       "trend_4h": "SELL",
       "trend_h1": "SIDEWAYS",
-      "rsi_m15": 28.803826604009046,
+      "rsi_m15": 59.84260614934104,
       "reasons": [
         "ทิศทาง 4H (SELL) กับโครงสร้าง 1H (SIDEWAYS) ยังไม่สอดคล้อง"
       ]
@@ -497,17 +497,17 @@
     {
       "symbol": "BTCUSD",
       "status": "WAIT",
-      "price": 48485.78,
+      "price": 49064.95,
       "trend_4h": "BUY",
       "trend_h1": "SIDEWAYS",
-      "rsi_m15": 26.44677640509059,
+      "rsi_m15": 55.8111724476734,
       "reasons": [
         "ทิศทาง 4H (BUY) กับโครงสร้าง 1H (SIDEWAYS) ยังไม่สอดคล้อง"
       ]
     }
   ],
   "last_scan_errors": [],
-  "last_scan_checkpoint": "2026-12-28 10:00",
+  "last_scan_checkpoint": "2026-12-29 11:00",
   "cooldown_until": null,
-  "last_analysis_slot": "2026-12-28 10:15"
+  "last_analysis_slot": "2026-12-29 11:00"
 }
