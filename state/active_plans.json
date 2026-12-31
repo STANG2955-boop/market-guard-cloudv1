@@ -2,7 +2,7 @@
   "plans": {},
   "daily_counts": {},
   "trade_history": [],
-  "last_run": "2026-12-31T02:17:50.509607+00:00",
+  "last_run": "2026-12-31T09:37:06.745568+00:00",
   "signal_log": [
     {
       "time": "2026-12-18T04:30:18.762572+00:00",
@@ -486,35 +486,33 @@
     {
       "symbol": "XAUUSD",
       "status": "WAIT",
-      "price": 3534.192,
+      "price": 3567.4089999999997,
       "trend_4h": "SELL",
-      "trend_h1": "SELL",
-      "rsi_m15": 59.79012915129175,
+      "trend_h1": "SIDEWAYS",
+      "rsi_m15": 54.621241702459834,
       "reasons": [
-        "ICT H1: ไม่พบ Liquidity Sweep + Reclaim ใน 5 แท่ง H1 ล่าสุด",
-        "ICT H1: Displacement ยังไม่ผ่านเกณฑ์ body >= 1.2 เท่าค่าเฉลี่ย 10 แท่งก่อนหน้า",
-        "ICT H1: ยังไม่พบ FVG ตามทิศทางในแท่ง H1 ล่าสุด",
-        "M15: ยังไม่เกิด Breakout–Retest หรือ EMA20 Pullback ที่ปิดแท่งยืนยัน",
-        "RSI M15 59.8 อยู่นอกช่วง SELL 32–52"
+        "ทิศทาง 4H (SELL) กับโครงสร้าง 1H (SIDEWAYS) ยังไม่สอดคล้อง"
       ]
     },
     {
       "symbol": "BTCUSD",
       "status": "WAIT",
-      "price": 50856.8,
+      "price": 50854.380000000005,
       "trend_4h": "BUY",
       "trend_h1": "BUY",
-      "rsi_m15": 69.09616857150958,
+      "rsi_m15": 31.945221856913747,
       "reasons": [
         "ICT H1: ไม่พบ Liquidity Sweep + Reclaim ใน 5 แท่ง H1 ล่าสุด",
         "ICT H1: Displacement ยังไม่ผ่านเกณฑ์ body >= 1.2 เท่าค่าเฉลี่ย 10 แท่งก่อนหน้า",
+        "ICT H1: ยังไม่พบ FVG ตามทิศทางในแท่ง H1 ล่าสุด",
         "M15: ยังไม่เกิด Breakout–Retest หรือ EMA20 Pullback ที่ปิดแท่งยืนยัน",
-        "RSI M15 69.1 อยู่นอกช่วง BUY 48–68"
+        "RSI M15 31.9 อยู่นอกช่วง BUY 48–68",
+        "ราคาวิ่งห่างจากแท่ง M15 ยืนยันแล้ว 0.81 ATR เกินเกณฑ์ ไม่ไล่ราคา"
       ]
     }
   ],
   "last_scan_errors": [],
-  "last_scan_checkpoint": "2026-12-31 09:00",
+  "last_scan_checkpoint": "2026-12-31 16:30",
   "cooldown_until": null,
-  "last_analysis_slot": "2026-12-31 09:15"
+  "last_analysis_slot": "2026-12-31 16:30"
 }
